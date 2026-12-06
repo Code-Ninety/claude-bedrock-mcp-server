@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import builtins
+import sys
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
@@ -11,11 +13,17 @@ import pytest
 from claude_bedrock_mcp_server.bedrock.client import BedrockGateway
 from claude_bedrock_mcp_server.bedrock.factory import create_bedrock_gateway
 from claude_bedrock_mcp_server.config import Settings
+from claude_bedrock_mcp_server.eval.faithfulness import FaithfulnessEvaluator
 from claude_bedrock_mcp_server.exceptions import (
     BedrockAPIError,
     BedrockConfigError,
+    BedrockGuardrailError,
     BedrockValidationError,
 )
+from claude_bedrock_mcp_server.governance.audit import AuditLogger
+from claude_bedrock_mcp_server.governance.budget import BudgetLedger
+from claude_bedrock_mcp_server.governance.guardrails import GuardrailEnforcer
+from claude_bedrock_mcp_server.runtime import ServerDependencies, execute_converse
 
 
 class FakeAwsClientError(Exception):
@@ -160,6 +168,7 @@ async def test_retry_exponential_backoff_on_throttling() -> None:
         max_retries=3,
         retry_base_delay_sec=0.5,
         sleep_fn=fake_sleep,
+        jitter_fn=lambda: 0.0,
     )
     res = await gw.converse_claude(
         model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
@@ -168,6 +177,101 @@ async def test_retry_exponential_backoff_on_throttling() -> None:
     assert res.text == "Verified."
     assert delays == [0.5, 1.0]
     assert len(runtime.converse_calls) == 3
+
+
+async def test_retry_adds_bounded_jitter() -> None:
+    deterministic_delays: list[float] = []
+
+    async def record_det(sec: float) -> None:
+        deterministic_delays.append(sec)
+
+    gw_det = BedrockGateway(
+        runtime_client=SpyRuntimeClient(
+            fail_codes=["ThrottlingException", "ModelTimeoutException"]
+        ),
+        agent_client=PaginatedAgentClient([]),
+        max_retries=3,
+        retry_base_delay_sec=0.5,
+        sleep_fn=record_det,
+        jitter_fn=lambda: 0.15,
+    )
+    await gw_det.converse_claude(
+        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0", prompt="Jitter test"
+    )
+    assert deterministic_delays == pytest.approx([0.65, 1.15])
+
+    default_delays: list[float] = []
+
+    async def record_def(sec: float) -> None:
+        default_delays.append(sec)
+
+    gw_def = BedrockGateway(
+        runtime_client=SpyRuntimeClient(fail_codes=["ThrottlingException", "ThrottlingException"]),
+        agent_client=PaginatedAgentClient([]),
+        max_retries=3,
+        retry_base_delay_sec=0.5,
+        sleep_fn=record_def,
+    )
+    await gw_def.converse_claude(
+        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0", prompt="Default jitter"
+    )
+    assert 0.5 <= default_delays[0] <= 0.75
+    assert 1.0 <= default_delays[1] <= 1.25
+
+
+async def test_converse_guardrail_intervened_raises_error() -> None:
+    class InterveningRuntime(SpyRuntimeClient):
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            self.converse_calls.append(kwargs)
+            return {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"text": "Blocked by topic policy"}],
+                    }
+                },
+                "stopReason": "guardrail_intervened",
+                "usage": {"inputTokens": 20, "outputTokens": 5},
+                "trace": {"guardrail": {"actionReason": "Denied topic detected"}},
+            }
+
+    gw = BedrockGateway(runtime_client=InterveningRuntime(), agent_client=PaginatedAgentClient([]))
+    with pytest.raises(BedrockGuardrailError, match="guardrail_intervened") as exc_info:
+        await gw.converse_claude(
+            model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+            prompt="Restricted topic",
+            guardrail_id="gr-123",
+            guardrail_version="1",
+        )
+    assert "Blocked by topic policy" in str(exc_info.value)
+    assert "Denied topic detected" in str(exc_info.value)
+
+
+async def test_execute_converse_uses_single_pass_inline_guardrail() -> None:
+    runtime = SpyRuntimeClient()
+    agent = PaginatedAgentClient([])
+    gw = BedrockGateway(runtime_client=runtime, agent_client=agent)
+    cfg = Settings(mode="sandbox", guardrail_id="gr-fin-01", guardrail_version="2")
+    deps = ServerDependencies(
+        settings=cfg,
+        gateway=gw,
+        budget=BudgetLedger(max_session_usd=cfg.max_session_usd),
+        guardrails=GuardrailEnforcer(
+            gateway=gw, guardrail_id=cfg.guardrail_id, guardrail_version=cfg.guardrail_version
+        ),
+        audit=AuditLogger(max_entries=10),
+        evaluator=FaithfulnessEvaluator(),
+    )
+    payload, _ = await execute_converse(
+        deps, prompt="Summarize SOC 2 controls", system_prompt="Be concise"
+    )
+    assert payload["guardrail_action"] == "APPLIED"
+    assert len(runtime.converse_calls) == 1
+    assert runtime.converse_calls[0]["guardrailConfig"] == {
+        "guardrailIdentifier": "gr-fin-01",
+        "guardrailVersion": "2",
+    }
+    assert runtime.guardrail_calls == []
 
 
 async def test_retry_exhaustion_raises_bedrock_api_error() -> None:
@@ -272,3 +376,36 @@ def test_live_gateway_missing_boto3_raises_config_error(monkeypatch: pytest.Monk
     cfg = Settings(mode="live", aws_region="us-east-1", knowledge_base_id="K8Z9M1Q2W3")
     with pytest.raises(BedrockConfigError, match="boto3 is required"):
         create_bedrock_gateway(cfg)
+
+
+def test_live_gateway_configures_botocore_timeouts_and_single_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_configs: list[dict[str, Any]] = []
+    client_calls: list[tuple[str, str, Any]] = []
+
+    class FakeConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            created_configs.append(kwargs)
+            self.kwargs = kwargs
+
+    def fake_boto3_client(service_name: str, *, region_name: str, config: Any) -> Any:
+        client_calls.append((service_name, region_name, config))
+        return SpyRuntimeClient() if service_name == "bedrock-runtime" else PaginatedAgentClient([])
+
+    fake_botocore_config = SimpleNamespace(Config=FakeConfig)
+    fake_botocore = SimpleNamespace(config=fake_botocore_config)
+    fake_boto3 = SimpleNamespace(client=fake_boto3_client)
+
+    monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setitem(sys.modules, "botocore", fake_botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", fake_botocore_config)
+
+    cfg = Settings(mode="live", aws_region="us-west-2", knowledge_base_id="K8Z9M1Q2W3")
+    gw = create_bedrock_gateway(cfg)
+    assert isinstance(gw, BedrockGateway)
+    assert created_configs == [
+        {"connect_timeout": 10, "read_timeout": 60, "retries": {"max_attempts": 1}}
+    ]
+    assert [c[0] for c in client_calls] == ["bedrock-runtime", "bedrock-agent-runtime"]
+    assert all(c[1] == "us-west-2" and isinstance(c[2], FakeConfig) for c in client_calls)

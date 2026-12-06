@@ -142,15 +142,23 @@ class SandboxBedrockRuntime:
         system: list[dict[str, str]] | None = None,
         guardrailConfig: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        del modelId, system, guardrailConfig
+        del modelId, system
         user_text = ""
         if messages:
             parts = messages[-1].get("content", [])
             user_text = " ".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
 
         max_tokens = int(inferenceConfig.get("maxTokens", 1024))
-        reply = self._synthesize_reply(user_text, max_tokens=max_tokens)
         in_tokens = max(12, math.ceil(len(user_text) / 4))
+        if guardrailConfig and any(m in user_text.lower() for m in _BLOCKED_MARKERS):
+            blocked_msg = "Blocked by AWS Bedrock sandbox guardrail policy."
+            return {
+                "output": {"message": {"role": "assistant", "content": [{"text": blocked_msg}]}},
+                "stopReason": "guardrail_intervened",
+                "usage": {"inputTokens": in_tokens, "outputTokens": 12},
+                "trace": {"guardrail": {"actionReason": blocked_msg}},
+            }
+        reply = self._synthesize_reply(user_text, max_tokens=max_tokens)
         out_tokens = max(16, min(max_tokens, math.ceil(len(reply) / 4)))
         return {
             "output": {"message": {"role": "assistant", "content": [{"text": reply}]}},

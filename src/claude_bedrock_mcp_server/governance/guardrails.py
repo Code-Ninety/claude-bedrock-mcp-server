@@ -80,17 +80,21 @@ class GuardrailEnforcer:
                     "Input blocked by local prompt-injection policy before Bedrock invocation."
                 )
 
-    async def inspect_and_redact_input(self, text: str) -> str:
+    async def inspect_and_redact_input(
+        self, text: str, *, apply_aws_guardrail: bool = True
+    ) -> str:
         """Validate prompt safety, redact PII, and optionally apply AWS Bedrock Input Guardrail."""
         self.check_prompt_injection(text)
         sanitized = redact_text(text)
-        if self._guardrail_id is not None:
+        if apply_aws_guardrail and self._guardrail_id is not None:
             await self._apply_aws_guardrail(source="INPUT", text=sanitized)
         return sanitized
 
-    async def inspect_and_redact_output(self, text: str) -> str:
+    async def inspect_and_redact_output(
+        self, text: str, *, apply_aws_guardrail: bool = True
+    ) -> str:
         """Optionally apply AWS Bedrock Output Guardrail and redact any leaked PII."""
-        if self._guardrail_id is not None:
+        if apply_aws_guardrail and self._guardrail_id is not None:
             await self._apply_aws_guardrail(source="OUTPUT", text=text)
         return redact_text(text)
 

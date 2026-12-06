@@ -3,60 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from claude_bedrock_mcp_server.bedrock.client import BedrockGateway
-from claude_bedrock_mcp_server.bedrock.factory import create_bedrock_gateway
 from claude_bedrock_mcp_server.bedrock.models import RetrievedChunk
-from claude_bedrock_mcp_server.config import Settings
-from claude_bedrock_mcp_server.eval.faithfulness import FaithfulnessEvaluator
+from claude_bedrock_mcp_server.dependencies import ServerDependencies as ServerDependencies
 from claude_bedrock_mcp_server.exceptions import BedrockMCPError, BedrockValidationError
-from claude_bedrock_mcp_server.governance.audit import AuditLogger
-from claude_bedrock_mcp_server.governance.budget import BudgetLedger
-from claude_bedrock_mcp_server.governance.guardrails import (
-    GuardrailEnforcer,
-    redact_nested,
-    redact_text,
-)
-
-
-@dataclass
-class ServerDependencies:
-    """Injected runtime dependencies for the governed Bedrock MCP server."""
-
-    settings: Settings
-    gateway: BedrockGateway
-    budget: BudgetLedger
-    guardrails: GuardrailEnforcer
-    audit: AuditLogger
-    evaluator: FaithfulnessEvaluator
-
-    @classmethod
-    def from_settings(cls, settings: Settings | None = None) -> ServerDependencies:
-        """Build default wired dependencies from validated Settings."""
-        cfg = settings or Settings()
-        gateway = create_bedrock_gateway(cfg)
-        return cls(
-            settings=cfg,
-            gateway=gateway,
-            budget=BudgetLedger(max_session_usd=cfg.max_session_usd),
-            guardrails=GuardrailEnforcer(
-                gateway=gateway,
-                guardrail_id=cfg.guardrail_id,
-                guardrail_version=cfg.guardrail_version,
-            ),
-            audit=AuditLogger(max_entries=cfg.audit_buffer_size),
-            evaluator=FaithfulnessEvaluator(
-                min_faithfulness_score=cfg.min_faithfulness_score,
-                min_citation_coverage=cfg.min_citation_coverage,
-            ),
-        )
-
-    async def aclose(self) -> None:
-        """Release underlying Bedrock gateway resources."""
-        await self.gateway.aclose()
+from claude_bedrock_mcp_server.governance.guardrails import redact_nested, redact_text
 
 
 async def run_governed(
@@ -142,9 +95,13 @@ async def execute_converse(
     resolved_model = (model_id or deps.settings.default_model_id).strip()
     resolved_max = max_tokens if max_tokens is not None else deps.settings.max_tokens
     resolved_temp = temperature if temperature is not None else deps.settings.temperature
-    safe_prompt = await deps.guardrails.inspect_and_redact_input(prompt)
+    safe_prompt = await deps.guardrails.inspect_and_redact_input(
+        prompt, apply_aws_guardrail=False
+    )
     safe_system = (
-        await deps.guardrails.inspect_and_redact_input(system_prompt)
+        await deps.guardrails.inspect_and_redact_input(
+            system_prompt, apply_aws_guardrail=False
+        )
         if system_prompt and system_prompt.strip()
         else None
     )
@@ -161,7 +118,9 @@ async def execute_converse(
         guardrail_id=deps.settings.guardrail_id,
         guardrail_version=deps.settings.guardrail_version,
     )
-    safe_output = await deps.guardrails.inspect_and_redact_output(result.text)
+    safe_output = await deps.guardrails.inspect_and_redact_output(
+        result.text, apply_aws_guardrail=False
+    )
     call_cost = deps.budget.record_usage(model_id=resolved_model, usage=result.usage)
     payload = {
         "mode": deps.settings.mode,

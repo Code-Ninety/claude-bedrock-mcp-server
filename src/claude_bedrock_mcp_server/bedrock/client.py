@@ -4,30 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import random
 from collections.abc import Callable
 from typing import Any, Literal
 
 from claude_bedrock_mcp_server.bedrock.models import (
+    RETRYABLE_AWS_ERROR_CODES,
     AsyncSleepFn,
     BedrockAgentRuntimeProtocol,
     BedrockRuntimeProtocol,
     ConverseResult,
     GuardrailDecision,
+    JitterFn,
     RetrievedChunk,
     RetrieveResult,
     TokenUsage,
     extract_aws_error_code,
+    extract_guardrail_reason,
     parse_retrieved_chunk,
 )
-from claude_bedrock_mcp_server.exceptions import BedrockAPIError, BedrockValidationError
-
-_RETRYABLE_CODES = frozenset(
-    {
-        "ThrottlingException",
-        "ServiceUnavailableException",
-        "ModelTimeoutException",
-        "InternalServerException",
-    }
+from claude_bedrock_mcp_server.exceptions import (
+    BedrockAPIError,
+    BedrockGuardrailError,
+    BedrockValidationError,
 )
 
 
@@ -42,12 +41,14 @@ class BedrockGateway:
         max_retries: int = 3,
         retry_base_delay_sec: float = 0.5,
         sleep_fn: AsyncSleepFn | None = None,
+        jitter_fn: JitterFn | None = None,
     ) -> None:
         self._runtime = runtime_client
         self._agent = agent_client
         self._max_retries = max_retries
         self._retry_base_delay_sec = retry_base_delay_sec
         self._sleep = sleep_fn or asyncio.sleep
+        self._jitter: JitterFn = jitter_fn or (lambda: random.uniform(0.0, 0.25))
 
     async def retrieve_knowledge(
         self,
@@ -140,11 +141,14 @@ class BedrockGateway:
         text = "".join(
             str(block.get("text", "")) for block in content if isinstance(block, dict)
         ).strip()
+        stop_reason = str(response.get("stopReason", "unknown"))
+        if stop_reason == "guardrail_intervened":
+            raise BedrockGuardrailError(extract_guardrail_reason(response, text))
         usage_raw = response.get("usage", {})
         return ConverseResult(
             model_id=model_id,
             text=text,
-            stop_reason=str(response.get("stopReason", "unknown")),
+            stop_reason=stop_reason,
             usage=TokenUsage(
                 input_tokens=int(usage_raw.get("inputTokens", 0)),
                 output_tokens=int(usage_raw.get("outputTokens", 0)),
@@ -198,12 +202,14 @@ class BedrockGateway:
         for attempt in range(self._max_retries + 1):
             try:
                 return await asyncio.to_thread(fn)
-            except BedrockValidationError:
+            except (BedrockValidationError, BedrockGuardrailError):
                 raise
             except Exception as exc:
                 code = extract_aws_error_code(exc) or exc.__class__.__name__
-                if code in _RETRYABLE_CODES and attempt < self._max_retries:
-                    await self._sleep(self._retry_base_delay_sec * (2**attempt))
+                if code in RETRYABLE_AWS_ERROR_CODES and attempt < self._max_retries:
+                    base_delay = self._retry_base_delay_sec * (2**attempt)
+                    jitter = max(0.0, min(0.25, float(self._jitter())))
+                    await self._sleep(base_delay + jitter)
                     continue
                 raise BedrockAPIError(
                     f"AWS Bedrock call failed ({code}): {exc}", aws_error_code=code

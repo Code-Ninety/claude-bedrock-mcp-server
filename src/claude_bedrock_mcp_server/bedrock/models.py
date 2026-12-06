@@ -105,6 +105,33 @@ class BedrockAgentRuntimeProtocol(Protocol):
 
 
 AsyncSleepFn = Callable[[float], Awaitable[None]]
+JitterFn = Callable[[], float]
+
+RETRYABLE_AWS_ERROR_CODES = frozenset(
+    {
+        "ThrottlingException",
+        "ServiceUnavailableException",
+        "ModelTimeoutException",
+        "InternalServerException",
+    }
+)
+
+
+def extract_guardrail_reason(response: dict[str, Any], text: str) -> str:
+    """Extract intervention details and trace from a Bedrock Converse response."""
+    trace = response.get("trace")
+    guardrail_trace = trace.get("guardrail") if isinstance(trace, dict) else None
+    parts: list[str] = []
+    if text:
+        parts.append(text)
+    if isinstance(guardrail_trace, dict):
+        action_reason = guardrail_trace.get("actionReason")
+        if isinstance(action_reason, str) and action_reason.strip():
+            parts.append(f"actionReason={action_reason.strip()}")
+        elif guardrail_trace:
+            parts.append(f"trace={guardrail_trace}")
+    detail = "; ".join(parts) if parts else "AWS Bedrock guardrail blocked request or response"
+    return f"AWS Bedrock Converse stopped (guardrail_intervened): {detail}"
 
 
 def extract_aws_error_code(exc: Exception) -> str | None:
