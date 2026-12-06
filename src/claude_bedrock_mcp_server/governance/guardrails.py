@@ -16,7 +16,10 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
     (
         re.compile(
-            r"(?<!\w)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{4}\b"
+            r"(?<!\w)(?:"
+            r"\+\d{1,3}[\s.-]?(?:\(\d{2,4}\)|\d{2,4})[\s.-]?(?:\d{3,4}[\s.-]?\d{4}|\d{7})"
+            r"|(?:\(\d{2,4}\)|\d{3})[\s.-]?\d{3}[\s.-]\d{4}"
+            r")\b"
         ),
         "[REDACTED_PHONE]",
     ),
