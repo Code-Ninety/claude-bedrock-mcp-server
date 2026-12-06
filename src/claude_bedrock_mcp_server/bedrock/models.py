@@ -1,0 +1,107 @@
+"""Typed domain models and AWS Bedrock client protocols."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Literal, Protocol
+
+
+@dataclass(frozen=True)
+class RetrievedChunk:
+    """Single retrieved chunk from an AWS Bedrock Knowledge Base."""
+
+    chunk_id: str
+    text: str
+    score: Decimal
+    source_uri: str
+    metadata: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize chunk into JSON-safe dictionary with stringified Decimal score."""
+        return {
+            "chunk_id": self.chunk_id,
+            "text": self.text,
+            "score": str(self.score),
+            "source_uri": self.source_uri,
+            "metadata": dict(self.metadata),
+        }
+
+
+@dataclass(frozen=True)
+class RetrieveResult:
+    """Bounded paginated retrieval output from AWS Bedrock Knowledge Bases."""
+
+    knowledge_base_id: str
+    chunks: list[RetrievedChunk]
+    pages_fetched: int
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """Exact token counts returned by Bedrock Converse."""
+
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True)
+class ConverseResult:
+    """Normalized response from Claude on AWS Bedrock Converse."""
+
+    model_id: str
+    text: str
+    stop_reason: str
+    usage: TokenUsage
+    guardrail_action: str = "NONE"
+
+
+@dataclass(frozen=True)
+class GuardrailDecision:
+    """Result from AWS Bedrock apply_guardrail evaluation."""
+
+    action: Literal["NONE", "GUARDRAIL_INTERVENED"]
+    blocked: bool
+    outputs: list[str] = field(default_factory=list)
+    assessments: list[dict[str, Any]] = field(default_factory=list)
+
+
+class BedrockRuntimeProtocol(Protocol):
+    """Protocol matching boto3 bedrock-runtime client methods used by this server."""
+
+    def converse(
+        self,
+        *,
+        modelId: str,
+        messages: list[dict[str, Any]],
+        inferenceConfig: dict[str, Any],
+        system: list[dict[str, str]] | None = None,
+        guardrailConfig: dict[str, str] | None = None,
+    ) -> dict[str, Any]: ...
+
+    def apply_guardrail(
+        self,
+        *,
+        guardrailIdentifier: str,
+        guardrailVersion: str,
+        source: Literal["INPUT", "OUTPUT"],
+        content: list[dict[str, Any]],
+    ) -> dict[str, Any]: ...
+
+
+class BedrockAgentRuntimeProtocol(Protocol):
+    """Protocol matching boto3 bedrock-agent-runtime retrieve method."""
+
+    def retrieve(
+        self,
+        *,
+        knowledgeBaseId: str,
+        retrievalQuery: dict[str, str],
+        retrievalConfiguration: dict[str, Any],
+        nextToken: str | None = None,
+    ) -> dict[str, Any]: ...
+
+
+AsyncSleepFn = Callable[[float], Awaitable[None]]
