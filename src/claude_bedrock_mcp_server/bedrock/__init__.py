@@ -1,6 +1,7 @@
 """AWS Bedrock gateway, typed models, and zero-credential sandbox."""
 
-from claude_bedrock_mcp_server.bedrock.client import BedrockGateway, create_bedrock_gateway
+from claude_bedrock_mcp_server.bedrock.client import BedrockGateway
+from claude_bedrock_mcp_server.bedrock.factory import create_bedrock_gateway
 from claude_bedrock_mcp_server.bedrock.models import (
     BedrockAgentRuntimeProtocol,
     BedrockRuntimeProtocol,

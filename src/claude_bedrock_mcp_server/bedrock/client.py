@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import importlib
 from collections.abc import Callable
-from decimal import Decimal
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from claude_bedrock_mcp_server.bedrock.models import (
     AsyncSleepFn,
@@ -18,17 +16,10 @@ from claude_bedrock_mcp_server.bedrock.models import (
     RetrievedChunk,
     RetrieveResult,
     TokenUsage,
+    extract_aws_error_code,
+    parse_retrieved_chunk,
 )
-from claude_bedrock_mcp_server.bedrock.sandbox import (
-    SandboxBedrockAgentRuntime,
-    SandboxBedrockRuntime,
-)
-from claude_bedrock_mcp_server.config import Settings
-from claude_bedrock_mcp_server.exceptions import (
-    BedrockAPIError,
-    BedrockConfigError,
-    BedrockValidationError,
-)
+from claude_bedrock_mcp_server.exceptions import BedrockAPIError, BedrockValidationError
 
 _RETRYABLE_CODES = frozenset(
     {
@@ -38,20 +29,6 @@ _RETRYABLE_CODES = frozenset(
         "InternalServerException",
     }
 )
-
-
-def _extract_aws_error_code(exc: Exception) -> str | None:
-    code_attr = getattr(exc, "error_code", None)
-    if isinstance(code_attr, str) and code_attr:
-        return code_attr
-    response = getattr(exc, "response", None)
-    if isinstance(response, dict):
-        err = response.get("Error")
-        if isinstance(err, dict):
-            code = err.get("Code")
-            if isinstance(code, str):
-                return code
-    return None
 
 
 class BedrockGateway:
@@ -110,7 +87,7 @@ class BedrockGateway:
             )
             pages_fetched += 1
             for idx, item in enumerate(response.get("retrievalResults", [])):
-                chunks.append(self._parse_chunk(item, fallback_index=len(chunks) + idx + 1))
+                chunks.append(parse_retrieved_chunk(item, fallback_index=len(chunks) + idx + 1))
 
             candidate = response.get("nextToken")
             if not candidate:
@@ -158,21 +135,20 @@ class BedrockGateway:
                 "guardrailVersion": guardrail_version.strip(),
             }
 
-        response = await self._call_with_retry(lambda: self._runtime.converse(**kwargs))
+        response = await self._call_with_retry(functools.partial(self._runtime.converse, **kwargs))
         content = response.get("output", {}).get("message", {}).get("content", [])
         text = "".join(
             str(block.get("text", "")) for block in content if isinstance(block, dict)
         ).strip()
         usage_raw = response.get("usage", {})
-        usage = TokenUsage(
-            input_tokens=int(usage_raw.get("inputTokens", 0)),
-            output_tokens=int(usage_raw.get("outputTokens", 0)),
-        )
         return ConverseResult(
             model_id=model_id,
             text=text,
             stop_reason=str(response.get("stopReason", "unknown")),
-            usage=usage,
+            usage=TokenUsage(
+                input_tokens=int(usage_raw.get("inputTokens", 0)),
+                output_tokens=int(usage_raw.get("outputTokens", 0)),
+            ),
             guardrail_action="APPLIED" if guardrail_id else "NONE",
         )
 
@@ -186,7 +162,8 @@ class BedrockGateway:
     ) -> GuardrailDecision:
         """Invoke AWS Bedrock Guardrails apply_guardrail endpoint."""
         response = await self._call_with_retry(
-            lambda: self._runtime.apply_guardrail(
+            functools.partial(
+                self._runtime.apply_guardrail,
                 guardrailIdentifier=guardrail_id,
                 guardrailVersion=guardrail_version,
                 source=source,
@@ -224,76 +201,11 @@ class BedrockGateway:
             except BedrockValidationError:
                 raise
             except Exception as exc:
-                code = _extract_aws_error_code(exc) or exc.__class__.__name__
-                is_retryable = code in _RETRYABLE_CODES
-                if is_retryable and attempt < self._max_retries:
-                    delay = self._retry_base_delay_sec * (2**attempt)
-                    await self._sleep(delay)
+                code = extract_aws_error_code(exc) or exc.__class__.__name__
+                if code in _RETRYABLE_CODES and attempt < self._max_retries:
+                    await self._sleep(self._retry_base_delay_sec * (2**attempt))
                     continue
                 raise BedrockAPIError(
-                    f"AWS Bedrock call failed ({code}): {exc}",
-                    aws_error_code=code,
+                    f"AWS Bedrock call failed ({code}): {exc}", aws_error_code=code
                 ) from exc
         raise BedrockAPIError("AWS Bedrock retry loop exhausted unexpectedly.")
-
-    @staticmethod
-    def _parse_chunk(item: dict[str, Any], *, fallback_index: int) -> RetrievedChunk:
-        content = item.get("content", {})
-        text = str(content.get("text", "")) if isinstance(content, dict) else ""
-        location = item.get("location", {})
-        s3_loc = location.get("s3Location", {}) if isinstance(location, dict) else {}
-        source_uri = str(s3_loc.get("uri", f"bedrock://kb/chunk-{fallback_index}"))
-        raw_meta = item.get("metadata", {})
-        metadata = (
-            {str(k): str(v) for k, v in raw_meta.items()} if isinstance(raw_meta, dict) else {}
-        )
-        chunk_id = metadata.get("chunk_id") or f"CHUNK-{fallback_index:03d}"
-        score = Decimal(str(item.get("score", "0.0"))).quantize(Decimal("0.0001"))
-        return RetrievedChunk(
-            chunk_id=chunk_id,
-            text=text,
-            score=score,
-            source_uri=source_uri,
-            metadata=metadata,
-        )
-
-
-def create_bedrock_gateway(
-    settings: Settings,
-    *,
-    sleep_fn: AsyncSleepFn | None = None,
-) -> BedrockGateway:
-    """Create a sandbox or live AWS BedrockGateway based on validated settings."""
-    if settings.mode == "sandbox":
-        return BedrockGateway(
-            runtime_client=SandboxBedrockRuntime(),
-            agent_client=SandboxBedrockAgentRuntime(),
-            max_retries=settings.max_retries,
-            retry_base_delay_sec=settings.retry_base_delay_sec,
-            sleep_fn=sleep_fn,
-        )
-
-    settings.validate_for_live_mode()
-    try:
-        boto3 = importlib.import_module("boto3")
-    except ImportError as exc:
-        raise BedrockConfigError(
-            "boto3 is required when BEDROCK_MODE=live. Install with: "
-            "pip install 'claude-bedrock-mcp-server[aws]'"
-        ) from exc
-
-    runtime_client = cast(
-        BedrockRuntimeProtocol,
-        boto3.client("bedrock-runtime", region_name=settings.aws_region),
-    )
-    agent_client = cast(
-        BedrockAgentRuntimeProtocol,
-        boto3.client("bedrock-agent-runtime", region_name=settings.aws_region),
-    )
-    return BedrockGateway(
-        runtime_client=runtime_client,
-        agent_client=agent_client,
-        max_retries=settings.max_retries,
-        retry_base_delay_sec=settings.retry_base_delay_sec,
-        sleep_fn=sleep_fn,
-    )

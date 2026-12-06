@@ -105,3 +105,36 @@ class BedrockAgentRuntimeProtocol(Protocol):
 
 
 AsyncSleepFn = Callable[[float], Awaitable[None]]
+
+
+def extract_aws_error_code(exc: Exception) -> str | None:
+    """Extract AWS error code from botocore ClientError or typed test exceptions."""
+    code_attr = getattr(exc, "error_code", None)
+    if isinstance(code_attr, str) and code_attr:
+        return code_attr
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        err = response.get("Error")
+        if isinstance(err, dict):
+            code = err.get("Code")
+            if isinstance(code, str):
+                return code
+    return None
+
+
+def parse_retrieved_chunk(item: dict[str, Any], *, fallback_index: int) -> RetrievedChunk:
+    """Parse an AWS Bedrock Knowledge Base retrievalResult item into RetrievedChunk."""
+    content = item.get("content", {})
+    text = str(content.get("text", "")) if isinstance(content, dict) else ""
+    location = item.get("location", {})
+    s3_loc = location.get("s3Location", {}) if isinstance(location, dict) else {}
+    source_uri = str(s3_loc.get("uri", f"bedrock://kb/chunk-{fallback_index}"))
+    raw_meta = item.get("metadata", {})
+    metadata = (
+        {str(k): str(v) for k, v in raw_meta.items()} if isinstance(raw_meta, dict) else {}
+    )
+    chunk_id = metadata.get("chunk_id") or f"CHUNK-{fallback_index:03d}"
+    score = Decimal(str(item.get("score", "0.0"))).quantize(Decimal("0.0001"))
+    return RetrievedChunk(
+        chunk_id=chunk_id, text=text, score=score, source_uri=source_uri, metadata=metadata
+    )
