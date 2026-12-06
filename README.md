@@ -24,11 +24,11 @@ flowchart LR
 
 ## Capabilities
 
-- **Exact AWS Bedrock Contracts:** Typed protocols for `bedrock-runtime` (`converse`, `apply_guardrail`) and `bedrock-agent-runtime` (`retrieve`) with bounded `nextToken` pagination (`BEDROCK_MAX_PAGES`), cyclic cursor detection, and exponential backoff on `ThrottlingException`, `ServiceUnavailableException`, and `ModelTimeoutException`.
-- **Pre-Flight `Decimal` USD Cost Control:** Computes worst-case call spend using `decimal.Decimal` across Claude Opus 4, Sonnet 4, 3.7/3.5 Sonnet, and 3.5/3 Haiku (including `us.`, `eu.`, `apac.`, and `global.` inference profiles), failing closed with `BedrockBudgetError` before calling AWS if `BEDROCK_MAX_SESSION_USD` would be exceeded.
-- **Dual-Layer Guardrails & PII Redaction:** Recursively masks AWS access keys (`AKIA...` / `ASIA...`), IBANs, SSNs, CNICs, emails, and phone numbers; blocks prompt-injection signatures locally; and optionally delegates `INPUT` and `OUTPUT` checks to AWS Bedrock Guardrails.
-- **Bounded Zero-PII Audit Log:** Stores SHA-256 parameter digests and `Decimal` cost totals in a `collections.deque(maxlen=1000)` and emits structured JSON telemetry to `stderr` without logging raw prompts.
-- **Citation-Grounded RAG Evaluation:** Verifies `[cite:CHUNK_ID]` references against retrieved chunks, rejects hallucinated citations, measures claim-level token grounding, and exposes a CI exit-code gate via `bedrock-rag-eval`.
+- **Exact AWS Bedrock Contracts:** Typed protocols for `bedrock-runtime` (`converse`, `apply_guardrail`) and `bedrock-agent-runtime` (`retrieve`) with `botocore.config.Config` timeout/single-attempt settings, bounded `nextToken` pagination (`BEDROCK_MAX_PAGES`), cyclic cursor detection, and jittered exponential backoff on `ThrottlingException`, `ServiceUnavailableException`, and `ModelTimeoutException`.
+- **Atomic `Decimal` USD Session Budget Reservations:** Reserves worst-case call spend (including `system_prompt` tokens) under lock via `reserve_budget()` -> `reconcile_reservation()` / `release_reservation()` across Claude Opus 4, Sonnet 4, 3.7/3.5 Sonnet, and 3.5/3 Haiku (including `us.`, `eu.`, `apac.`, and `global.` inference profiles), preventing concurrent TOCTOU budget overshoots.
+- **Single-Pass Guardrails & Deterministic Redaction:** Masks AWS access keys (`AKIA...` / `ASIA...`), Bearer/JWT tokens, Luhn-validated credit card PANs, IBANs, SSNs, CNICs, emails, and phone numbers; blocks direct and indirect Knowledge Base prompt injections (`scan_untrusted_context()`); and passes `guardrailConfig` inline to `converse()` (raising `BedrockGuardrailError` on `guardrail_intervened`).
+- **Bounded Zero-PII Audit Log:** Stores SHA-256 parameter digests, `eval_failed` outcomes, and `Decimal` cost totals in a `collections.deque(maxlen=1000)` and emits structured JSON telemetry to `stderr` without logging raw prompts.
+- **Citation, Polarity & Numeric RAG Evaluation:** Verifies `[cite:CHUNK_ID]` references against retrieved chunks, catches hallucinated citations, negation-polarity flips (`negation_mismatch`), and unsupported numbers/percentages (`unsupported_number`), and exposes a CI exit-code gate via `bedrock-rag-eval`.
 
 ## Exposed MCP Tools
 
