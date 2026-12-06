@@ -43,7 +43,7 @@ async def test_mcp_server_registers_five_tools_and_dynamic_version() -> None:
         "bedrock_evaluate_rag_response",
         "bedrock_get_budget_status",
     }
-    assert __version__ == "1.1.0"
+    assert __version__ == "1.1.1"
 
 
 async def test_mcp_end_to_end_tools_and_budget_enforcement() -> None:
@@ -184,3 +184,6 @@ async def test_mcp_grounded_rag_logs_eval_failed_and_supports_fail_closed() -> N
             {"query": "How must production customer ledgers be encrypted?", "top_k": 2},
         )
     assert strict_deps.audit.recent(limit=1)[0]["outcome"] == "eval_failed"
+    strict_entry = strict_deps.audit.recent(limit=1)[0]
+    assert Decimal(strict_entry["cost_usd"]) > Decimal("0")
+    assert Decimal(strict_entry["cost_usd"]) == Decimal(strict_deps.budget.status().spent_usd)

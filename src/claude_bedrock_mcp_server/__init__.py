@@ -29,4 +29,4 @@ __all__ = [
 try:
     __version__ = _pkg_version("claude-bedrock-mcp-server")
 except PackageNotFoundError:
-    __version__ = "1.1.0"
+    __version__ = "1.1.1"

@@ -294,6 +294,53 @@ async def test_aws_guardrail_delegation_blocks_input_and_output() -> None:
         await enforcer.inspect_and_redact_output("Unapproved response text")
 
 
+async def test_grounded_rag_uses_single_pass_guardrail_and_redacted_query() -> None:
+    class SpyGuardrailRuntime(SandboxBedrockRuntime):
+        def __init__(self) -> None:
+            self.converse_calls: list[dict[str, Any]] = []
+            self.guardrail_calls: list[dict[str, Any]] = []
+
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            self.converse_calls.append(kwargs)
+            return super().converse(**kwargs)
+
+        def apply_guardrail(self, **kwargs: Any) -> dict[str, Any]:
+            self.guardrail_calls.append(kwargs)
+            return super().apply_guardrail(**kwargs)
+
+    runtime = SpyGuardrailRuntime()
+    gw = BedrockGateway(runtime_client=runtime, agent_client=SandboxBedrockAgentRuntime())
+    cfg = Settings(mode="sandbox", guardrail_id="gr-fin-01", guardrail_version="3")
+    deps = ServerDependencies(
+        settings=cfg,
+        gateway=gw,
+        budget=BudgetLedger(max_session_usd=cfg.max_session_usd),
+        guardrails=GuardrailEnforcer(
+            gateway=gw, guardrail_id=cfg.guardrail_id, guardrail_version=cfg.guardrail_version
+        ),
+        audit=AuditLogger(max_entries=10),
+        evaluator=FaithfulnessEvaluator(),
+    )
+    await execute_grounded_rag(
+        deps,
+        query="How are KMS keys rotated for ops@example.com card 4111-1111-1111-1111?",
+        top_k=2,
+    )
+    assert runtime.guardrail_calls == []
+    assert len(runtime.converse_calls) == 1
+    call = runtime.converse_calls[0]
+    assert call["guardrailConfig"] == {
+        "guardrailIdentifier": "gr-fin-01",
+        "guardrailVersion": "3",
+        "trace": "enabled",
+    }
+    sent_prompt = call["messages"][0]["content"][0]["text"]
+    assert "ops@example.com" not in sent_prompt
+    assert "4111-1111-1111-1111" not in sent_prompt
+    assert "[REDACTED_EMAIL]" in sent_prompt
+    assert "[REDACTED_PAN]" in sent_prompt
+
+
 def test_audit_logger_bounded_deque_and_zero_raw_pii() -> None:
     audit = AuditLogger(max_entries=3)
     for idx in range(5):

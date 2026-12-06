@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 
 class BedrockMCPError(Exception):
     """Base error for all governed Claude on AWS Bedrock MCP failures."""
@@ -51,5 +53,6 @@ class BedrockAPIError(BedrockMCPError):
 class BedrockEvalError(BedrockMCPError):
     """Raised when a RAG evaluation dataset or threshold check fails."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, cost_usd: Decimal | None = None) -> None:
         super().__init__(message, code="evaluation_error")
+        self.cost_usd = cost_usd

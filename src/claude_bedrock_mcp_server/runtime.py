@@ -41,11 +41,16 @@ async def run_governed(
         return payload
     except BedrockMCPError as exc:
         outcome = "eval_failed" if isinstance(exc, BedrockEvalError) else exc.code
+        recorded_cost = (
+            exc.cost_usd
+            if isinstance(exc, BedrockEvalError) and exc.cost_usd is not None
+            else Decimal("0.000000")
+        )
         deps.audit.record(
             tool_name=tool_name,
             mode=deps.settings.mode,
             model_id=model_id,
-            cost_usd=Decimal("0.000000"),
+            cost_usd=recorded_cost,
             outcome=outcome,
             params=params,
             detail=redact_text(exc.message),
@@ -70,9 +75,12 @@ async def execute_retrieve(
     query: str,
     top_k: int = 5,
     knowledge_base_id: str | None = None,
+    apply_aws_guardrail: bool = True,
 ) -> tuple[dict[str, Any], list[RetrievedChunk]]:
     """Retrieve Knowledge Base chunks with input guardrails and chunk PII redaction."""
-    safe_query = await deps.guardrails.inspect_and_redact_input(query)
+    safe_query = await deps.guardrails.inspect_and_redact_input(
+        query, apply_aws_guardrail=apply_aws_guardrail
+    )
     kb_id = _resolve_kb_id(deps, knowledge_base_id)
     result = await deps.gateway.retrieve_knowledge(
         knowledge_base_id=kb_id, query=safe_query, top_k=top_k, max_pages=deps.settings.max_pages
@@ -111,13 +119,9 @@ async def execute_converse(
     resolved_model = (model_id or deps.settings.default_model_id).strip()
     resolved_max = max_tokens if max_tokens is not None else deps.settings.max_tokens
     resolved_temp = temperature if temperature is not None else deps.settings.temperature
-    safe_prompt = await deps.guardrails.inspect_and_redact_input(
-        prompt, apply_aws_guardrail=False
-    )
+    safe_prompt = await deps.guardrails.inspect_and_redact_input(prompt, apply_aws_guardrail=False)
     safe_system = (
-        await deps.guardrails.inspect_and_redact_input(
-            system_prompt, apply_aws_guardrail=False
-        )
+        await deps.guardrails.inspect_and_redact_input(system_prompt, apply_aws_guardrail=False)
         if system_prompt and system_prompt.strip()
         else None
     )
@@ -176,14 +180,19 @@ async def execute_grounded_rag(
 ) -> tuple[dict[str, Any], Decimal]:
     """Run retrieve -> citation-grounded Claude converse -> automatic faithfulness evaluation."""
     retrieval_payload, chunks = await execute_retrieve(
-        deps, query=query, top_k=top_k, knowledge_base_id=knowledge_base_id
+        deps,
+        query=query,
+        top_k=top_k,
+        knowledge_base_id=knowledge_base_id,
+        apply_aws_guardrail=False,
     )
     deps.guardrails.scan_untrusted_context(chunks)
+    safe_query = redact_text(query)
     context_lines = "\n".join(f"[{c.chunk_id}] {c.text}" for c in chunks)
     rag_prompt = (
         "Answer the question strictly using the retrieved chunks below. "
         "Cite every claim inline as [cite:CHUNK_ID].\n\n"
-        f"Question: {query}\n\nRetrieved Context:\n{context_lines}"
+        f"Question: {safe_query}\n\nRetrieved Context:\n{context_lines}"
     )
     converse_payload, call_cost = await execute_converse(
         deps,
@@ -193,7 +202,9 @@ async def execute_grounded_rag(
     )
     report = deps.evaluator.evaluate(answer=str(converse_payload["response"]), chunks=chunks)
     if deps.settings.fail_closed_on_eval and not report.passed:
-        raise BedrockEvalError(f"Grounded RAG failed faithfulness gate: {report.verdict}")
+        raise BedrockEvalError(
+            f"Grounded RAG failed faithfulness gate: {report.verdict}", cost_usd=call_cost
+        )
     return (
         {
             "mode": deps.settings.mode,

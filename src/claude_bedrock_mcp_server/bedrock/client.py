@@ -58,7 +58,7 @@ class BedrockGateway:
         top_k: int = 5,
         max_pages: int = 10,
     ) -> RetrieveResult:
-        """Retrieve Knowledge Base chunks with bounded nextToken pagination."""
+        """Retrieve up to top_k Knowledge Base chunks across at most max_pages nextToken pages."""
         if not query.strip():
             raise BedrockValidationError("Knowledge base query must not be empty.")
         if top_k < 1 or top_k > 25:
@@ -89,6 +89,8 @@ class BedrockGateway:
             pages_fetched += 1
             for idx, item in enumerate(response.get("retrievalResults", [])):
                 chunks.append(parse_retrieved_chunk(item, fallback_index=len(chunks) + idx + 1))
+            if len(chunks) >= top_k:
+                break
 
             candidate = response.get("nextToken")
             if not candidate:
@@ -103,7 +105,7 @@ class BedrockGateway:
 
         return RetrieveResult(
             knowledge_base_id=knowledge_base_id,
-            chunks=chunks[:top_k] if len(chunks) > top_k and pages_fetched == 1 else chunks,
+            chunks=chunks[:top_k],
             pages_fetched=pages_fetched,
             truncated=truncated,
         )
@@ -134,6 +136,7 @@ class BedrockGateway:
             kwargs["guardrailConfig"] = {
                 "guardrailIdentifier": guardrail_id.strip(),
                 "guardrailVersion": guardrail_version.strip(),
+                "trace": "enabled",
             }
 
         response = await self._call_with_retry(functools.partial(self._runtime.converse, **kwargs))

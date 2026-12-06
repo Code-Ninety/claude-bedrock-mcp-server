@@ -137,7 +137,11 @@ async def test_converse_exact_payload_contract() -> None:
     assert call["messages"] == [{"role": "user", "content": [{"text": "Summarize KMS policy"}]}]
     assert call["system"] == [{"text": "Be concise"}]
     assert call["inferenceConfig"] == {"maxTokens": 256, "temperature": 0.1}
-    assert call["guardrailConfig"] == {"guardrailIdentifier": "gr-123", "guardrailVersion": "1"}
+    assert call["guardrailConfig"] == {
+        "guardrailIdentifier": "gr-123",
+        "guardrailVersion": "1",
+        "trace": "enabled",
+    }
 
 
 async def test_converse_omits_optional_system_and_guardrail_when_unset() -> None:
@@ -270,6 +274,7 @@ async def test_execute_converse_uses_single_pass_inline_guardrail() -> None:
     assert runtime.converse_calls[0]["guardrailConfig"] == {
         "guardrailIdentifier": "gr-fin-01",
         "guardrailVersion": "2",
+        "trace": "enabled",
     }
     assert runtime.guardrail_calls == []
 
@@ -337,6 +342,39 @@ async def test_retrieve_bounded_pagination_and_truncation() -> None:
     assert res.truncated is True
     assert [c.chunk_id for c in res.chunks] == ["C1", "C2"]
     assert res.chunks[0].score == Decimal("0.9100")
+
+
+async def test_retrieve_stops_pagination_at_top_k_and_slices_multi_page() -> None:
+    pages: list[dict[str, Any]] = [
+        {
+            "retrievalResults": [
+                {"content": {"text": "Chunk 1"}, "score": 0.95, "metadata": {"chunk_id": "C1"}},
+                {"content": {"text": "Chunk 2"}, "score": 0.92, "metadata": {"chunk_id": "C2"}},
+            ],
+            "nextToken": "tok-1",
+        },
+        {
+            "retrievalResults": [
+                {"content": {"text": "Chunk 3"}, "score": 0.90, "metadata": {"chunk_id": "C3"}},
+                {"content": {"text": "Chunk 4"}, "score": 0.85, "metadata": {"chunk_id": "C4"}},
+            ],
+            "nextToken": "tok-2",
+        },
+        {
+            "retrievalResults": [
+                {"content": {"text": "Chunk 5"}, "score": 0.80, "metadata": {"chunk_id": "C5"}}
+            ],
+        },
+    ]
+    agent = PaginatedAgentClient(pages)
+    gw = BedrockGateway(runtime_client=SpyRuntimeClient(), agent_client=agent)
+    res = await gw.retrieve_knowledge(
+        knowledge_base_id="K8Z9M1Q2W3", query="encryption", top_k=3, max_pages=5
+    )
+    assert res.pages_fetched == 2
+    assert len(agent.calls) == 2
+    assert res.truncated is False
+    assert [c.chunk_id for c in res.chunks] == ["C1", "C2", "C3"]
 
 
 async def test_retrieve_rejects_cyclic_next_token() -> None:

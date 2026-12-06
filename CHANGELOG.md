@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.1.1] - 2026-12-06
+
+### Fixed
+- **Inline Guardrail Trace Enablement:** Added `"trace": "enabled"` to `guardrailConfig` in `BedrockGateway.converse_claude()` so live AWS Bedrock populates `response["trace"]["guardrail"]` for `extract_guardrail_reason()`.
+- **Single-Pass RAG Guardrails & Redacted Prompt Interpolation:** `execute_grounded_rag()` now passes `apply_aws_guardrail=False` to `execute_retrieve()` (preserving local PII/injection checks without double AWS `apply_guardrail` billing) and interpolates the redacted query into the RAG prompt.
+- **Accurate Audit Cost on Fail-Closed Eval:** `BedrockEvalError` carries incurred `cost_usd` when `fail_closed_on_eval=True` triggers after `execute_converse()`, and `run_governed()` records the actual spend instead of `0.000000`.
+- **Bounded `top_k` Multi-Page Retrieval:** `BedrockGateway.retrieve_knowledge()` now stops pagination once `len(chunks) >= top_k` and consistently slices `chunks[:top_k]` across multi-page results.
+
+### Documentation
+- Updated `docs/adr/ADR-002.md` to reference `reserve_budget()`, `reconcile_reservation()`, and `release_reservation()`.
+
 ## [1.1.0] - 2026-12-06
 
 ### Fixed
