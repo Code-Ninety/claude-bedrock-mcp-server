@@ -1,13 +1,12 @@
-"""Decimal USD cost ledger and pre-flight token budget enforcement."""
+"""Decimal USD cost ledger with atomic budget reservation and reconciliation."""
 
 from __future__ import annotations
 
-import math
 import threading
+import uuid
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from claude_bedrock_mcp_server.bedrock.models import TokenUsage
 from claude_bedrock_mcp_server.exceptions import BedrockBudgetError, BedrockValidationError
 
 _ONE_MILLION = Decimal("1000000")
@@ -21,6 +20,31 @@ class ModelPricing:
     family: str
     input_per_1m: Decimal
     output_per_1m: Decimal
+
+
+@dataclass(frozen=True)
+class BudgetStatus:
+    """Immutable session budget snapshot with Decimal USD strings."""
+
+    max_session_usd: str
+    spent_usd: str
+    reserved_usd: str
+    remaining_usd: str
+    total_input_tokens: int
+    total_output_tokens: int
+    call_count: int
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize status into JSON-compatible dictionary."""
+        return {
+            "max_session_usd": self.max_session_usd,
+            "spent_usd": self.spent_usd,
+            "reserved_usd": self.reserved_usd,
+            "remaining_usd": self.remaining_usd,
+            "total_input_tokens": self.total_input_tokens,
+            "total_output_tokens": self.total_output_tokens,
+            "call_count": self.call_count,
+        }
 
 
 _CLAUDE_PRICING_TABLE: tuple[ModelPricing, ...] = (
@@ -56,62 +80,107 @@ def compute_decimal_cost(pricing: ModelPricing, input_tokens: int, output_tokens
 
 
 class BudgetLedger:
-    """Thread-safe session USD budget gate and cumulative token usage tracker."""
+    """Thread-safe atomic reservation and reconciliation ledger for USD session budgets."""
 
     def __init__(self, max_session_usd: Decimal) -> None:
         if max_session_usd <= Decimal("0"):
             raise BedrockValidationError("max_session_usd must be strictly positive.")
         self._max_session_usd = max_session_usd.quantize(_USD_QUANT, rounding=ROUND_HALF_UP)
         self._spent_usd = Decimal("0.000000")
+        self._reserved_usd = Decimal("0.000000")
+        self._reservations: dict[str, tuple[str, Decimal]] = {}
         self._total_input_tokens = 0
         self._total_output_tokens = 0
         self._call_count = 0
         self._lock = threading.Lock()
 
-    def check_preflight(
+    def reserve_budget(
         self,
-        *,
         model_id: str,
-        prompt_text: str,
+        estimated_input_tokens: int,
         max_output_tokens: int,
-    ) -> Decimal:
-        """Fail closed before calling AWS if worst-case call cost exceeds remaining budget."""
+    ) -> str:
+        """Atomically hold worst-case call USD under lock so concurrent calls cannot overshoot."""
+        if estimated_input_tokens < 0 or max_output_tokens < 0:
+            raise BedrockValidationError("Token estimates must be non-negative.")
         pricing = resolve_model_pricing(model_id)
-        est_input_tokens = max(1, math.ceil(len(prompt_text) / 4))
-        est_cost = compute_decimal_cost(pricing, est_input_tokens, max_output_tokens)
+        est_cost = compute_decimal_cost(
+            pricing, max(1, estimated_input_tokens), max(0, max_output_tokens)
+        )
         with self._lock:
-            projected = self._spent_usd + est_cost
-            if projected > self._max_session_usd:
-                remaining = max(Decimal("0.000000"), self._max_session_usd - self._spent_usd)
+            committed = self._spent_usd + self._reserved_usd
+            if committed + est_cost > self._max_session_usd:
+                remaining = max(Decimal("0.000000"), self._max_session_usd - committed)
                 raise BedrockBudgetError(
-                    f"Pre-flight budget exceeded: estimated call cost ${est_cost} USD "
+                    f"Budget reservation rejected: estimated call cost ${est_cost} USD "
                     f"exceeds remaining session budget ${remaining} USD "
                     f"(cap ${self._max_session_usd} USD)."
                 )
-        return est_cost
-
-    def record_usage(self, *, model_id: str, usage: TokenUsage) -> Decimal:
-        """Record actual token consumption and return Decimal USD call cost."""
-        pricing = resolve_model_pricing(model_id)
-        call_cost = compute_decimal_cost(pricing, usage.input_tokens, usage.output_tokens)
-        with self._lock:
-            self._spent_usd = (self._spent_usd + call_cost).quantize(
+            reservation_id = uuid.uuid4().hex
+            self._reservations[reservation_id] = (model_id, est_cost)
+            self._reserved_usd = (self._reserved_usd + est_cost).quantize(
                 _USD_QUANT, rounding=ROUND_HALF_UP
             )
-            self._total_input_tokens += max(0, usage.input_tokens)
-            self._total_output_tokens += max(0, usage.output_tokens)
+            return reservation_id
+
+    def reconcile_reservation(
+        self,
+        reservation_id: str,
+        actual_input_tokens: int,
+        actual_output_tokens: int,
+    ) -> Decimal:
+        """Finalize a reservation using actual Bedrock token usage and return USD call cost."""
+        with self._lock:
+            entry = self._reservations.pop(reservation_id, None)
+            if entry is None:
+                raise BedrockValidationError(
+                    f"Unknown or already finalized budget reservation '{reservation_id}'."
+                )
+            model_id, reserved_cost = entry
+            self._reserved_usd = max(
+                Decimal("0.000000"),
+                (self._reserved_usd - reserved_cost).quantize(_USD_QUANT, rounding=ROUND_HALF_UP),
+            )
+            pricing = resolve_model_pricing(model_id)
+            actual_cost = compute_decimal_cost(pricing, actual_input_tokens, actual_output_tokens)
+            self._spent_usd = (self._spent_usd + actual_cost).quantize(
+                _USD_QUANT, rounding=ROUND_HALF_UP
+            )
+            self._total_input_tokens += max(0, actual_input_tokens)
+            self._total_output_tokens += max(0, actual_output_tokens)
             self._call_count += 1
-        return call_cost
+            return actual_cost
+
+    def release_reservation(self, reservation_id: str) -> Decimal:
+        """Release an unused reservation back to the session budget on call failure."""
+        with self._lock:
+            entry = self._reservations.pop(reservation_id, None)
+            if entry is None:
+                return Decimal("0.000000")
+            _, reserved_cost = entry
+            self._reserved_usd = max(
+                Decimal("0.000000"),
+                (self._reserved_usd - reserved_cost).quantize(_USD_QUANT, rounding=ROUND_HALF_UP),
+            )
+            return reserved_cost
+
+    def status(self) -> BudgetStatus:
+        """Return typed BudgetStatus snapshot under lock."""
+        with self._lock:
+            remaining = max(
+                Decimal("0.000000"),
+                self._max_session_usd - self._spent_usd - self._reserved_usd,
+            )
+            return BudgetStatus(
+                max_session_usd=str(self._max_session_usd),
+                spent_usd=str(self._spent_usd),
+                reserved_usd=str(self._reserved_usd),
+                remaining_usd=str(remaining),
+                total_input_tokens=self._total_input_tokens,
+                total_output_tokens=self._total_output_tokens,
+                call_count=self._call_count,
+            )
 
     def snapshot(self) -> dict[str, object]:
-        """Return immutable budget summary with stringified Decimal amounts."""
-        with self._lock:
-            remaining = max(Decimal("0.000000"), self._max_session_usd - self._spent_usd)
-            return {
-                "max_session_usd": str(self._max_session_usd),
-                "spent_usd": str(self._spent_usd),
-                "remaining_usd": str(remaining),
-                "total_input_tokens": self._total_input_tokens,
-                "total_output_tokens": self._total_output_tokens,
-                "call_count": self._call_count,
-            }
+        """Return immutable budget summary dictionary with stringified Decimal amounts."""
+        return self.status().to_dict()

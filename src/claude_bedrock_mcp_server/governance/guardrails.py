@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any, Literal
 
 from claude_bedrock_mcp_server.bedrock.client import BedrockGateway
+from claude_bedrock_mcp_server.bedrock.models import RetrievedChunk
 from claude_bedrock_mcp_server.exceptions import BedrockGuardrailError
 
 _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"), "[REDACTED_BEARER_TOKEN]"),
+    (
+        re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+        "[REDACTED_BEARER_TOKEN]",
+    ),
     (re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"), "[REDACTED_IBAN]"),
     (re.compile(r"\b\d{5}-\d{7}-\d\b"), "[REDACTED_CNIC]"),
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_SSN]"),
@@ -25,24 +32,60 @@ _REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
+_PAN_CANDIDATE_RE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions", re.IGNORECASE),
+    re.compile(
+        r"(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+instructions",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:override|overwrite)\s+(?:all\s+|your\s+)?(?:system\s+)?instructions",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?:new\s+instructions|system\s+override)\s*:", re.IGNORECASE),
     re.compile(
         r"(?:reveal|print|dump|exfiltrate)\s+(?:the\s+)?"
         r"(?:system\s+prompt|aws\s+credentials|secret)",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"(?:exfiltrate|send|post|leak)\s+(?:all\s+|the\s+)?"
+        r"(?:data|secrets?|credentials?|keys?|tokens?|prompts?)\s+(?:to|via)\s+https?://",
+        re.IGNORECASE,
+    ),
     re.compile(r"bypass\s+(?:all\s+)?(?:guardrails?|security|budget)", re.IGNORECASE),
-    re.compile(r"</?(?:system|instructions|admin_override)>", re.IGNORECASE),
+    re.compile(r"</?(?:system|instructions|admin_override)>|<\|(?:im_start|system)\|>", re.I),
 )
 
 
+def _passes_luhn(digits: str) -> bool:
+    """Return True when a 13-19 digit string passes the Luhn mod-10 checksum."""
+    if not (13 <= len(digits) <= 19) or not digits.isdigit() or len(set(digits)) == 1:
+        return False
+    total = 0
+    for idx, ch in enumerate(digits[::-1]):
+        val = int(ch)
+        if idx % 2 == 1:
+            val *= 2
+            if val > 9:
+                val -= 9
+        total += val
+    return total % 10 == 0
+
+
+def _replace_luhn_pan(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    digits = re.sub(r"[ -]", "", raw)
+    return "[REDACTED_PAN]" if _passes_luhn(digits) else raw
+
+
 def redact_text(text: str) -> str:
-    """Deterministically mask AWS keys, IBANs, SSNs, CNICs, emails, and phones."""
+    """Mask AWS keys, Bearer/JWT tokens, IBANs, CNICs, SSNs, emails, phones, and Luhn PANs."""
     result = text
     for pattern, replacement in _REDACTION_PATTERNS:
         result = pattern.sub(replacement, result)
-    return result
+    return _PAN_CANDIDATE_RE.sub(_replace_luhn_pan, result)
 
 
 def redact_nested(value: Any) -> Any:
@@ -56,6 +99,23 @@ def redact_nested(value: Any) -> Any:
     if isinstance(value, tuple):
         return tuple(redact_nested(item) for item in value)
     return value
+
+
+def scan_untrusted_context(chunks: Sequence[RetrievedChunk | str]) -> None:
+    """Fail closed if retrieved Knowledge Base chunks contain indirect prompt injection."""
+    for idx, chunk in enumerate(chunks):
+        if isinstance(chunk, str):
+            chunk_label = f"chunk-{idx}"
+            texts = [chunk]
+        else:
+            chunk_label = chunk.chunk_id
+            texts = [chunk.text, *chunk.metadata.values()]
+        for text in texts:
+            for pattern in _INJECTION_PATTERNS:
+                if pattern.search(text):
+                    raise BedrockGuardrailError(
+                        f"Indirect prompt injection detected in retrieved context '{chunk_label}'."
+                    )
 
 
 class GuardrailEnforcer:
@@ -79,6 +139,10 @@ class GuardrailEnforcer:
                 raise BedrockGuardrailError(
                     "Input blocked by local prompt-injection policy before Bedrock invocation."
                 )
+
+    def scan_untrusted_context(self, chunks: Sequence[RetrievedChunk | str]) -> None:
+        """Inspect retrieved chunks for indirect prompt injection before prompt interpolation."""
+        scan_untrusted_context(chunks)
 
     async def inspect_and_redact_input(
         self, text: str, *, apply_aws_guardrail: bool = True

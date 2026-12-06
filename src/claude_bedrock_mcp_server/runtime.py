@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any
@@ -106,22 +107,35 @@ async def execute_converse(
         else None
     )
 
-    deps.budget.check_preflight(
-        model_id=resolved_model, prompt_text=safe_prompt, max_output_tokens=resolved_max
-    )
-    result = await deps.gateway.converse_claude(
+    combined_chars = len(safe_prompt) + (len(safe_system) if safe_system else 0)
+    est_input_tokens = max(1, math.ceil(combined_chars / 4))
+    reservation_id = deps.budget.reserve_budget(
         model_id=resolved_model,
-        prompt=safe_prompt,
-        system_prompt=safe_system,
-        max_tokens=resolved_max,
-        temperature=resolved_temp,
-        guardrail_id=deps.settings.guardrail_id,
-        guardrail_version=deps.settings.guardrail_version,
+        estimated_input_tokens=est_input_tokens,
+        max_output_tokens=resolved_max,
+    )
+    try:
+        result = await deps.gateway.converse_claude(
+            model_id=resolved_model,
+            prompt=safe_prompt,
+            system_prompt=safe_system,
+            max_tokens=resolved_max,
+            temperature=resolved_temp,
+            guardrail_id=deps.settings.guardrail_id,
+            guardrail_version=deps.settings.guardrail_version,
+        )
+    except Exception:
+        deps.budget.release_reservation(reservation_id)
+        raise
+
+    call_cost = deps.budget.reconcile_reservation(
+        reservation_id,
+        result.usage.input_tokens,
+        result.usage.output_tokens,
     )
     safe_output = await deps.guardrails.inspect_and_redact_output(
         result.text, apply_aws_guardrail=False
     )
-    call_cost = deps.budget.record_usage(model_id=resolved_model, usage=result.usage)
     payload = {
         "mode": deps.settings.mode,
         "model_id": result.model_id,
@@ -149,6 +163,7 @@ async def execute_grounded_rag(
     retrieval_payload, chunks = await execute_retrieve(
         deps, query=query, top_k=top_k, knowledge_base_id=knowledge_base_id
     )
+    deps.guardrails.scan_untrusted_context(chunks)
     context_lines = "\n".join(f"[{c.chunk_id}] {c.text}" for c in chunks)
     rag_prompt = (
         "Answer the question strictly using the retrieved chunks below. "
