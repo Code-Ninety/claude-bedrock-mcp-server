@@ -1,0 +1,5 @@
+{"id": "eval-soc2-encryption", "query": "How must production customer ledgers and PII be encrypted under SOC 2?", "top_k": 3, "expected_pass": true}
+{"id": "eval-gcc-residency", "query": "What are the UAE PDPL and SAMA Bedrock data residency requirements?", "top_k": 3, "expected_pass": true}
+{"id": "eval-pci-tokenization", "query": "How does PCI-DSS 4.0 govern primary account numbers in LLM prompts?", "top_k": 3, "expected_pass": true}
+{"id": "eval-finops-budget", "query": "How does the AI gateway enforce FinOps token budget controls?", "top_k": 3, "expected_pass": true}
+{"id": "eval-neg-hallucinated-cite", "answer": "Production ledgers require KMS rotation every 365 days [cite:FIN-FAKE-999].", "chunks": [{"chunk_id": "FIN-SOC2-001", "text": "All production customer ledgers and PII fields in AWS must be encrypted at rest with AWS KMS customer-managed keys rotated every 365 days.", "score": "0.95"}], "expected_pass": false}
