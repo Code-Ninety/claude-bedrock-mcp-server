@@ -9,6 +9,7 @@ from pathlib import Path
 from claude_bedrock_mcp_server.bedrock.models import RetrievedChunk
 from claude_bedrock_mcp_server.eval.cli_eval import main as eval_main
 from claude_bedrock_mcp_server.eval.faithfulness import FaithfulnessEvaluator
+from claude_bedrock_mcp_server.eval.models import content_tokens
 
 
 def _sample_chunks() -> list[RetrievedChunk]:
@@ -88,6 +89,64 @@ def test_evaluator_rejects_empty_answer() -> None:
     report = evaluator.evaluate(answer="   ", chunks=_sample_chunks())
     assert report.passed is False
     assert report.total_claims == 0
+
+
+def test_content_tokens_preserves_negations_and_numeric_tokens() -> None:
+    tokens = content_tokens(
+        "Under PCI-DSS 4.0, PANs must not and cannot enter within 30 days, "
+        "no exceptions, 5% of 10,000 or 15 out of 365 without logging."
+    )
+    expected_tokens = (
+        "4.0", "must", "not", "cannot", "30", "no", "5%", "10000", "15", "365", "without"
+    )
+    for expected in expected_tokens:
+        assert expected in tokens
+
+
+def test_evaluator_rejects_negation_polarity_flips() -> None:
+    evaluator = FaithfulnessEvaluator()
+    # Chunk states: "primary account numbers must never enter LLM prompts"
+    flipped = (
+        "Under PCI-DSS 4.0, primary account numbers must enter LLM prompts [cite:FIN-PCI-003]."
+    )
+    report = evaluator.evaluate(answer=flipped, chunks=_sample_chunks())
+    assert report.passed is False
+    assert "negation_mismatch" in report.claim_details[0].failure_reasons
+    assert "negation_mismatch" in report.verdict
+
+    # Reverse direction: chunk is affirmative ("must be encrypted"), answer negates it
+    negated = (
+        "Production customer ledgers in AWS must not be encrypted at rest with AWS KMS "
+        "keys rotated every 365 days [cite:FIN-SOC2-001]."
+    )
+    report2 = evaluator.evaluate(answer=negated, chunks=_sample_chunks())
+    assert report2.passed is False
+    assert "negation_mismatch" in report2.claim_details[0].failure_reasons
+
+
+def test_evaluator_rejects_numeric_and_percentage_hallucinations() -> None:
+    evaluator = FaithfulnessEvaluator()
+    wrong_days = (
+        "Production customer ledgers in AWS must be encrypted with AWS KMS "
+        "customer-managed keys rotated every 30 days [cite:FIN-SOC2-001]."
+    )
+    report = evaluator.evaluate(answer=wrong_days, chunks=_sample_chunks())
+    assert report.passed is False
+    assert "unsupported_number" in report.claim_details[0].failure_reasons
+    assert "unsupported_number" in report.verdict
+
+    pct_chunk = [
+        RetrievedChunk(
+            chunk_id="FIN-SLA-009",
+            text="Error budget threshold is capped at 10% across 15 minutes.",
+            score=Decimal("0.92"),
+            source_uri="s3://kb/sla.md",
+        )
+    ]
+    wrong_pct = "Error budget threshold is capped at 5% across 15 minutes [cite:FIN-SLA-009]."
+    report_pct = evaluator.evaluate(answer=wrong_pct, chunks=pct_chunk)
+    assert report_pct.passed is False
+    assert "unsupported_number" in report_pct.claim_details[0].failure_reasons
 
 
 def test_cli_eval_passes_golden_dataset(capsys: object) -> None:

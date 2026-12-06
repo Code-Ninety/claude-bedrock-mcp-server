@@ -9,7 +9,11 @@ from typing import Any
 
 from claude_bedrock_mcp_server.bedrock.models import RetrievedChunk
 from claude_bedrock_mcp_server.dependencies import ServerDependencies as ServerDependencies
-from claude_bedrock_mcp_server.exceptions import BedrockMCPError, BedrockValidationError
+from claude_bedrock_mcp_server.exceptions import (
+    BedrockEvalError,
+    BedrockMCPError,
+    BedrockValidationError,
+)
 from claude_bedrock_mcp_server.governance.guardrails import redact_nested, redact_text
 
 
@@ -24,15 +28,26 @@ async def run_governed(
     """Execute a tool operation with structured SHA-256 audit telemetry."""
     try:
         payload, cost_usd = await action_fn()
+        evaluation = payload.get("evaluation")
+        eval_failed = isinstance(evaluation, dict) and evaluation.get("passed") is False
         deps.audit.record(
-            tool_name=tool_name, mode=deps.settings.mode, model_id=model_id,
-            cost_usd=cost_usd, outcome="success", params=params,
+            tool_name=tool_name,
+            mode=deps.settings.mode,
+            model_id=model_id,
+            cost_usd=cost_usd,
+            outcome="eval_failed" if eval_failed else "success",
+            params=params,
         )
         return payload
     except BedrockMCPError as exc:
+        outcome = "eval_failed" if isinstance(exc, BedrockEvalError) else exc.code
         deps.audit.record(
-            tool_name=tool_name, mode=deps.settings.mode, model_id=model_id,
-            cost_usd=Decimal("0.000000"), outcome=exc.code, params=params,
+            tool_name=tool_name,
+            mode=deps.settings.mode,
+            model_id=model_id,
+            cost_usd=Decimal("0.000000"),
+            outcome=outcome,
+            params=params,
             detail=redact_text(exc.message),
         )
         raise
@@ -177,6 +192,8 @@ async def execute_grounded_rag(
         system_prompt="Enterprise compliance assistant. Cite chunks accurately.",
     )
     report = deps.evaluator.evaluate(answer=str(converse_payload["response"]), chunks=chunks)
+    if deps.settings.fail_closed_on_eval and not report.passed:
+        raise BedrockEvalError(f"Grounded RAG failed faithfulness gate: {report.verdict}")
     return (
         {
             "mode": deps.settings.mode,

@@ -10,6 +10,8 @@ from claude_bedrock_mcp_server.eval.models import (
     ClaimEvaluation,
     EvalReport,
     content_tokens,
+    detect_negation_mismatch,
+    detect_unsupported_numbers,
     split_claims,
 )
 
@@ -17,7 +19,7 @@ _SCORE_QUANT = Decimal("0.0001")
 
 
 class FaithfulnessEvaluator:
-    """Checks citation validity and claim-level lexical grounding against chunks."""
+    """Checks citation validity, polarity, numbers, and lexical grounding against chunks."""
 
     def __init__(
         self,
@@ -30,17 +32,11 @@ class FaithfulnessEvaluator:
         self._min_coverage = min_citation_coverage
         self._min_claim_overlap = min_claim_overlap
 
-    def evaluate(
-        self,
-        *,
-        answer: str,
-        chunks: list[RetrievedChunk],
-    ) -> EvalReport:
-        """Evaluate answer citations and lexical grounding strictly against retrieved chunks."""
+    def evaluate(self, *, answer: str, chunks: list[RetrievedChunk]) -> EvalReport:
+        """Evaluate answer citations, polarity, numbers, and grounding strictly against chunks."""
         chunk_map = {chunk.chunk_id: chunk for chunk in chunks}
         avg_retrieval = self._compute_avg_retrieval(chunks)
         claims = split_claims(answer)
-
         if not claims:
             return EvalReport(
                 passed=False,
@@ -59,6 +55,8 @@ class FaithfulnessEvaluator:
         hallucinated_seen: list[str] = []
         unsupported: list[str] = []
         details: list[ClaimEvaluation] = []
+        neg_mismatches = 0
+        num_mismatches = 0
         overlap_sum = Decimal("0")
         cited_claim_count = 0
 
@@ -66,7 +64,6 @@ class FaithfulnessEvaluator:
             cited_ids = CITE_RE.findall(sentence)
             valid_ids = [cid for cid in cited_ids if cid in chunk_map]
             bad_ids = [cid for cid in cited_ids if cid not in chunk_map]
-
             for cid in valid_ids:
                 if cid not in valid_seen:
                     valid_seen.append(cid)
@@ -79,10 +76,26 @@ class FaithfulnessEvaluator:
             if has_valid_cite:
                 cited_claim_count += 1
 
-            is_supported = has_valid_cite and overlap >= self._min_claim_overlap
+            cited_texts = [chunk_map[cid].text for cid in valid_ids]
+            neg_mismatch = has_valid_cite and detect_negation_mismatch(sentence, cited_texts)
+            bad_numbers = (
+                detect_unsupported_numbers(sentence, cited_texts) if has_valid_cite else []
+            )
+            reasons = self._collect_reasons(
+                has_valid_cite=has_valid_cite,
+                bad_ids=bad_ids,
+                overlap=overlap,
+                neg_mismatch=neg_mismatch,
+                bad_numbers=bad_numbers,
+            )
+            neg_mismatches += int(neg_mismatch)
+            num_mismatches += int(bool(bad_numbers))
+
+            is_supported = not reasons
             if not is_supported:
                 unsupported.append(sentence)
-            overlap_sum += overlap if has_valid_cite else Decimal("0")
+            if has_valid_cite and not neg_mismatch and not bad_numbers:
+                overlap_sum += overlap
 
             details.append(
                 ClaimEvaluation(
@@ -91,6 +104,7 @@ class FaithfulnessEvaluator:
                     hallucinated_cited_ids=bad_ids,
                     grounding_overlap=overlap,
                     supported=is_supported,
+                    failure_reasons=reasons,
                 )
             )
 
@@ -99,17 +113,18 @@ class FaithfulnessEvaluator:
             _SCORE_QUANT, rounding=ROUND_HALF_UP
         )
         faithfulness = (overlap_sum / total).quantize(_SCORE_QUANT, rounding=ROUND_HALF_UP)
-
         passed = (
-            len(hallucinated_seen) == 0
+            not hallucinated_seen
             and faithfulness >= self._min_faithfulness
             and coverage >= self._min_coverage
-            and len(unsupported) == 0
+            and not unsupported
         )
         verdict = self._build_verdict(
             passed=passed,
             hallucinated=hallucinated_seen,
             unsupported_count=len(unsupported),
+            negation_mismatches=neg_mismatches,
+            number_mismatches=num_mismatches,
             faithfulness=faithfulness,
             coverage=coverage,
         )
@@ -126,11 +141,31 @@ class FaithfulnessEvaluator:
             verdict=verdict,
         )
 
+    def _collect_reasons(
+        self,
+        *,
+        has_valid_cite: bool,
+        bad_ids: list[str],
+        overlap: Decimal,
+        neg_mismatch: bool,
+        bad_numbers: list[str],
+    ) -> list[str]:
+        reasons: list[str] = []
+        if bad_ids:
+            reasons.append("hallucinated_citation")
+        elif not has_valid_cite:
+            reasons.append("missing_citation")
+        if has_valid_cite and overlap < self._min_claim_overlap:
+            reasons.append("low_grounding_overlap")
+        if neg_mismatch:
+            reasons.append("negation_mismatch")
+        if bad_numbers:
+            reasons.append("unsupported_number")
+        return reasons
+
     @staticmethod
     def _claim_overlap(
-        sentence: str,
-        valid_ids: list[str],
-        chunk_map: dict[str, RetrievedChunk],
+        sentence: str, valid_ids: list[str], chunk_map: dict[str, RetrievedChunk]
     ) -> Decimal:
         if not valid_ids:
             return Decimal("0.0000")
@@ -156,6 +191,8 @@ class FaithfulnessEvaluator:
         passed: bool,
         hallucinated: list[str],
         unsupported_count: int,
+        negation_mismatches: int,
+        number_mismatches: int,
         faithfulness: Decimal,
         coverage: Decimal,
     ) -> str:
@@ -164,6 +201,10 @@ class FaithfulnessEvaluator:
         reasons: list[str] = []
         if hallucinated:
             reasons.append(f"hallucinated citations: {', '.join(hallucinated)}")
+        if negation_mismatches:
+            reasons.append(f"{negation_mismatches} negation_mismatch(es)")
+        if number_mismatches:
+            reasons.append(f"{number_mismatches} unsupported_number(s)")
         if unsupported_count:
             reasons.append(f"{unsupported_count} unsupported claim(s)")
         if faithfulness < self._min_faithfulness:

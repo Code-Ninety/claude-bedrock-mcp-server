@@ -74,6 +74,7 @@ class Settings(BaseSettings):
 
     min_faithfulness_score: Decimal = Decimal("0.70")
     min_citation_coverage: Decimal = Decimal("0.80")
+    fail_closed_on_eval: bool = False
 
     @field_validator("max_session_usd")
     @classmethod

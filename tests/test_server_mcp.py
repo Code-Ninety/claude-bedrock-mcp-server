@@ -10,7 +10,16 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
 from claude_bedrock_mcp_server import __version__
+from claude_bedrock_mcp_server.bedrock.client import BedrockGateway
+from claude_bedrock_mcp_server.bedrock.sandbox import (
+    SandboxBedrockAgentRuntime,
+    SandboxBedrockRuntime,
+)
 from claude_bedrock_mcp_server.config import Settings
+from claude_bedrock_mcp_server.eval.faithfulness import FaithfulnessEvaluator
+from claude_bedrock_mcp_server.governance.audit import AuditLogger
+from claude_bedrock_mcp_server.governance.budget import BudgetLedger
+from claude_bedrock_mcp_server.governance.guardrails import GuardrailEnforcer
 from claude_bedrock_mcp_server.runtime import ServerDependencies
 from claude_bedrock_mcp_server.server import create_mcp_server
 
@@ -124,3 +133,54 @@ async def test_mcp_lifespan_closes_gateway(monkeypatch: pytest.MonkeyPatch) -> N
     async with lifespan(server):
         pass
     assert closed is True
+
+
+async def test_mcp_grounded_rag_logs_eval_failed_and_supports_fail_closed() -> None:
+    class UnfaithfulRuntime(SandboxBedrockRuntime):
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            del kwargs
+            return {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"text": "Uncited claim rotated every 30 days."}],
+                    }
+                },
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 30, "outputTokens": 12},
+            }
+
+    def build_deps(*, fail_closed: bool) -> ServerDependencies:
+        cfg = Settings(mode="sandbox", fail_closed_on_eval=fail_closed)
+        gw = BedrockGateway(
+            runtime_client=UnfaithfulRuntime(),
+            agent_client=SandboxBedrockAgentRuntime(),
+        )
+        return ServerDependencies(
+            settings=cfg,
+            gateway=gw,
+            budget=BudgetLedger(max_session_usd=cfg.max_session_usd),
+            guardrails=GuardrailEnforcer(gateway=gw),
+            audit=AuditLogger(max_entries=10),
+            evaluator=FaithfulnessEvaluator(),
+        )
+
+    soft_deps = build_deps(fail_closed=False)
+    soft_server = create_mcp_server(soft_deps)
+    rag = _extract_payload(
+        await soft_server.call_tool(
+            "bedrock_grounded_rag",
+            {"query": "How must production customer ledgers be encrypted?", "top_k": 2},
+        )
+    )
+    assert rag["evaluation"]["passed"] is False
+    assert soft_deps.audit.recent(limit=1)[0]["outcome"] == "eval_failed"
+
+    strict_deps = build_deps(fail_closed=True)
+    strict_server = create_mcp_server(strict_deps)
+    with pytest.raises((ToolError, UnexpectedToolError)):
+        await strict_server.call_tool(
+            "bedrock_grounded_rag",
+            {"query": "How must production customer ledgers be encrypted?", "top_k": 2},
+        )
+    assert strict_deps.audit.recent(limit=1)[0]["outcome"] == "eval_failed"
