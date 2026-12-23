@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.1.2] - 2026-12-24
+
+### Documentation
+- Added a "Running this in production" section to the README. No code changes.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed
