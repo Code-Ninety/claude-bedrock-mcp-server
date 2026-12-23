@@ -43,7 +43,7 @@ async def test_mcp_server_registers_five_tools_and_dynamic_version() -> None:
         "bedrock_evaluate_rag_response",
         "bedrock_get_budget_status",
     }
-    assert __version__ == "1.1.1"
+    assert __version__ == "1.1.2"
 
 
 async def test_mcp_end_to_end_tools_and_budget_enforcement() -> None:
