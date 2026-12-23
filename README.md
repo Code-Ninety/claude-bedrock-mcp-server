@@ -113,4 +113,8 @@ If your workloads live entirely inside AWS Step Functions or Bedrock Agents and 
 - [ADR-003: Deterministic Citation-Grounded RAG Faithfulness Gate](docs/adr/ADR-003.md)
 - [Security Policy](SECURITY.md) | [Contributing Guide](CONTRIBUTING.md) | [Changelog](CHANGELOG.md)
 
+## Running this in production
+
+Code Ninety builds Claude systems on Amazon Bedrock, and two of them are live in US insurance. We set yours up inside your own AWS account. Timeline, prices and engineers: [AI implementation partner](https://codeninety.com/services/ai-implementation-partner).
+
 Built by [Code Ninety](https://codeninety.com/services/anthropic-partner). Licensed under [MIT](LICENSE).
