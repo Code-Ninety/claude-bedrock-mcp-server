@@ -40,6 +40,10 @@ on:
         description: "Codeberg"
         type: boolean
         default: true
+      zenodo_publish_first:
+        description: "Zenodo: publish the very first record too (it can never be deleted)"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -435,6 +439,7 @@ jobs:
         run: python release/kit/zenodo.py
         env:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+          PUBLISH_FIRST: ${{ inputs.zenodo_publish_first }}
 
   codeberg:
     name: Codeberg

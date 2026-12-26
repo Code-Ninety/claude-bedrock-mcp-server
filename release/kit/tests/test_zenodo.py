@@ -89,14 +89,16 @@ class ZenodoTest(SiteTest):
         self.fake.base = self.serve(self.fake)
         self.site = zenodo.Zenodo(KEY, self.fake.base)
 
-    def run_release(self, version: str, *, dry: bool = False) -> str:
+    def run_release(self, version: str, *, dry: bool = False, first: bool = False) -> str:
         path = self.folder / f"example-{version}.zip"
         path.write_bytes(version.encode())
         files: list[Path] = [path]
         metadata = zenodo.make_metadata(settings(), version, "2026-12-27")
         self.calls.clear()
         with self.quiet() as text:
-            line = zenodo.release(self.site, settings(), metadata, files, dry_run=dry)
+            line = zenodo.release(
+                self.site, settings(), metadata, files, dry_run=dry, publish_first=first
+            )
         self.printed = text.getvalue()
         self.assertNotIn(KEY, self.printed + line)
         self.assertFalse([path for _, path, _ in self.calls if KEY in path])
@@ -120,6 +122,12 @@ class ZenodoTest(SiteTest):
             record["metadata"]["related_identifiers"][0]["identifier"],
             "https://github.com/Code-Ninety/example/releases/tag/v1.0.0",
         )
+
+    def test_first_record_is_published_only_when_asked(self) -> None:
+        self.assertIn("not public", self.run_release("1.0.0"))
+        self.assertIn("Would publish version", self.run_release("1.0.0", dry=True, first=True))
+        self.assertIn("Published on Zenodo", self.run_release("1.0.0", first=True))
+        self.assertIn("already has", self.run_release("1.0.0", first=True))
 
     def test_repeating_the_first_run_keeps_one_draft(self) -> None:
         self.run_release("1.0.0")

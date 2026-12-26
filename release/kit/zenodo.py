@@ -3,11 +3,13 @@
 A published record cannot be deleted. The first record is therefore only saved as a draft:
 a person looks at it and presses Publish on zenodo.org. Until then every run just updates
 that draft. Once a published record exists, later releases are published by this script,
-and only after the saved draft has been read back and compared.
+and only after the saved draft has been read back and compared. A run by hand with
+PUBLISH_FIRST=true publishes the first record too, after the same comparison.
 """
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -129,7 +131,13 @@ def make_metadata(settings: Settings, version: str, day: str) -> Record:
 
 
 def release(
-    zenodo: Zenodo, settings: Settings, metadata: Record, files: list[Path], *, dry_run: bool
+    zenodo: Zenodo,
+    settings: Settings,
+    metadata: Record,
+    files: list[Path],
+    *,
+    dry_run: bool,
+    publish_first: bool = False,
 ) -> str:
     """Bring Zenodo up to this version and say in one line what happened."""
     version = metadata["version"]
@@ -142,11 +150,11 @@ def release(
     mine = version_key(version) or ()
     if any((version_key(other) or ()) > mine for other in versions):
         return f"Zenodo already has a newer version than {version}. Nothing to do."
-    first = not published
+    first = not published and not publish_first
     if dry_run:
         what = "save the first record as a draft" if first else f"publish version {version}"
         return f"Dry run: the Zenodo key works. Would {what}."
-    if first:
+    if not published:
         draft = zenodo.get(drafts[0]["id"]) if drafts else None
         draft = draft or dict(zenodo.call("POST", zenodo.root, payload={"metadata": metadata}).body)
     else:
@@ -180,7 +188,14 @@ def main() -> None:
         raise KitError("There is no file to upload")
     metadata = make_metadata(settings, version, day)
     zenodo = Zenodo(need("ZENODO_TOKEN"))
-    line = release(zenodo, settings, metadata, files, dry_run=flag("DRY_RUN"))
+    line = release(
+        zenodo,
+        settings,
+        metadata,
+        files,
+        dry_run=flag("DRY_RUN"),
+        publish_first=os.environ.get("PUBLISH_FIRST") == "true",
+    )
     say(line, level="notice" if "press Publish" in line else "")
 
 
