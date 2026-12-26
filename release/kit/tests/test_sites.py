@@ -202,6 +202,22 @@ class CodebergApi(SiteTest):
         self.assertFalse(site.configure(site.find() or {}, "main"))
         self.assertEqual(self.writes(), [])
 
+    def test_topics_are_replaced_only_when_they_differ(self) -> None:
+        held = ["old"]
+
+        def route(method: str, path: str, body: bytes) -> Answer:
+            self.assertEqual(path.split("?")[0], "/api/v1/repos/codeninety/example/topics", method)
+            if method == "PUT":
+                held[:] = sorted(json.loads(body)["topics"])
+                return 204, None
+            return 200, {"topics": held}
+
+        site = codeberg.Codeberg(KEY, settings(), self.serve(route))
+        self.assertTrue(site.set_topics())
+        self.assertEqual(held, ["example-2.0", "mcp", "mcp-server", "python", "sample-data"])
+        self.assertFalse(site.set_topics())
+        self.assertEqual(len(self.writes()), 1)
+
     def test_wrong_key_is_an_error_not_a_missing_repository(self) -> None:
         def route(_: str, path: str, __: bytes) -> Answer:
             return (401, {}) if "/search" in path else (404, {})
@@ -213,6 +229,11 @@ class CodebergApi(SiteTest):
         site = codeberg.Codeberg(KEY, settings(), self.serve(lambda *_: (403, {})))
         with self.assertRaisesRegex(web.KitError, "Website field by hand"):
             site.configure({}, "main")
+        site = codeberg.Codeberg(
+            KEY, settings(), self.serve(lambda m, *_: (200 if m == "GET" else 403, {}))
+        )
+        with self.assertRaisesRegex(web.KitError, "the topics on"):
+            site.set_topics()
 
     def test_existing_copy_is_fine(self) -> None:
         codeberg.Codeberg(KEY, settings(), self.serve(lambda *_: (409, {}))).create()

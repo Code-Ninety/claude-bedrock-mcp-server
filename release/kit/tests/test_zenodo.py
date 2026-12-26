@@ -118,6 +118,7 @@ class ZenodoTest(SiteTest):
         record = self.fake.records[101]
         self.assertEqual(record["type"], "organizational")
         self.assertEqual(record["metadata"]["license"], "mit")
+        self.assertEqual(record["metadata"]["keywords"], list(settings().keywords))
         self.assertEqual(
             record["metadata"]["related_identifiers"][0]["identifier"],
             "https://github.com/Code-Ninety/example/releases/tag/v1.0.0",

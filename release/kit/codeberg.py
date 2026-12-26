@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from project import Settings, load_settings
+from project import Settings, load_settings, topic
 from web import HttpError, KitError, flag, need, request, run_main, say, scrub
 
 SITE = "https://codeberg.org"
@@ -83,17 +83,31 @@ class Codeberg:
         changes = {key: value for key, value in wanted.items() if found.get(key) != value}
         if not changes:
             return False
+        self._change("PATCH", self.url, changes)
+        return True
+
+    def set_topics(self) -> bool:
+        """Replace the topics, only where they differ. Needs the same right as configure()."""
+        wanted = [topic(keyword) for keyword in self.settings.keywords]
+        url = f"{self.url}/topics"
+        if set(self.call("GET", f"{url}?limit=50").get("topics") or []) == set(wanted):
+            return False
+        self._change("PUT", url, {"topics": wanted})
+        return True
+
+    def _change(self, method: str, url: str, payload: dict[str, Any]) -> None:
+        """Send a change of the repository's settings and explain a refusal."""
         try:
-            self.call("PATCH", self.url, payload=changes)
+            self.call(method, url, payload=payload)
         except HttpError as error:
             if error.status != 403:
                 raise
             raise KitError(
                 "Branch and tags are on Codeberg, but the key may not edit the repository's "
                 "settings. It must be made with access to all repositories, not 'public only' "
-                f"or 'specific'. Or set the Website field by hand: {self.base}/{self.path}/settings"
+                f"or 'specific'. Or set the Website field by hand: "
+                f"{self.base}/{self.path}/settings and the topics on {self.base}/{self.path}"
             ) from None
-        return True
 
 
 def push(source: Path, target: str, branch: str, token: str, account: str, *, dry: bool) -> str:
@@ -138,6 +152,7 @@ def main() -> None:
         say(f"Dry run: the push to {codeberg.path} would go through.")
         return
     codeberg.configure(codeberg.find() or {}, branch)
+    codeberg.set_topics()
     say(f"On Codeberg: {codeberg.base}/{codeberg.path}")
 
 

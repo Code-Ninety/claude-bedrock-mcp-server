@@ -115,6 +115,7 @@ def make_metadata(settings: Settings, version: str, day: str) -> Record:
         "title": settings.name,
         "upload_type": "software",
         "description": zenodo_description(settings),
+        "keywords": list(settings.keywords),
         "creators": [{"name": settings.organisation}],
         "publication_date": day,
         "access_right": "open",

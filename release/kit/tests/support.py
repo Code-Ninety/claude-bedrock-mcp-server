@@ -38,6 +38,8 @@ def raw_settings() -> dict[str, Any]:
         "package": "example-server",
         "image": "example-server",
         "homepage": "https://codeninety.com/services/example",
+        "maintainer": "Code Ninety, example & more",
+        "keywords": ["MCP", "MCP server", "Example 2.0", "sample-data", "Python"],
         "short_text": "An example <server>.",
         "about": "It does one thing & does it well.",
         "sample_mode": "It starts with sample data.",

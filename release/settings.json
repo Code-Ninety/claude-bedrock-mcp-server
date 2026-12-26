@@ -1,15 +1,26 @@
 {
-  "name": "Claude on AWS Bedrock MCP Server",
+  "name": "AWS Bedrock MCP Server for Claude",
   "organisation": "Code Ninety",
   "account": "codeninety",
   "repository": "Code-Ninety/claude-bedrock-mcp-server",
   "homepage": "https://codeninety.com/services/anthropic-partner",
+  "maintainer": "Code Ninety, Claude consulting",
   "licence": "MIT",
-  "short_text": "MCP server for Claude on Amazon Bedrock with a cost cap and guardrails. Starts with sample data.",
-  "about": "An MCP server that gives AI clients five tools for Claude on Amazon Bedrock: search a Knowledge Base, send a prompt to Claude, answer with cited sources, score an answer against its sources, and read the session's spending. It stops a call that would go over the session's cost cap, masks patterns such as email addresses, card numbers and AWS access keys, and checks prompts for injection. A command for scoring answers in CI, bedrock-rag-eval, is included.",
+  "short_text": "AWS Bedrock MCP server for Claude with a cost cap and guardrails. Starts with sample data.",
+  "about": "An AWS Bedrock MCP server that gives Claude Desktop, Claude Code and other MCP clients five tools: send a prompt to Claude on Amazon Bedrock, search a Bedrock Knowledge Base, answer with cited passages, score an answer against its sources, and show what the session has spent. It stops a call that would go over the session's cost cap, masks patterns such as email addresses, card numbers and AWS access keys, and checks prompts for injection. The command bedrock-rag-eval, which scores answers in CI, is included.",
+  "keywords": [
+    "MCP server",
+    "AWS Bedrock",
+    "Claude",
+    "Model Context Protocol",
+    "Bedrock Knowledge Base",
+    "Bedrock cost tracking",
+    "RAG evaluation",
+    "guardrails"
+  ],
   "usage": "pip install claude-bedrock-mcp-server\nclaude-bedrock-mcp-server",
   "needs": [
-    "An AWS account with access to a Claude model on Amazon Bedrock, and AWS credentials with permission to call it",
+    "An AWS account with access to a Claude model on Amazon Bedrock, and AWS credentials with permission to call it. The built-in default model, Claude Sonnet 4, is no longer available, so set BEDROCK_MODEL_ID",
     "A Bedrock Knowledge Base for the tools that search documents",
     "The boto3 package (already in the Docker image; with pip install the aws extra)"
   ],
@@ -19,6 +30,7 @@
   "smoke_tool": "bedrock_get_budget_status",
   "live_env": [
     "BEDROCK_MODE=live",
+    "BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-4-6",
     "BEDROCK_MAX_SESSION_USD=5.00",
     "AWS_REGION",
     "AWS_ACCESS_KEY_ID",

@@ -60,6 +60,23 @@ class SettingsRules(unittest.TestCase):
         self.assertIn("sites must say", self.problem(sites={"pypi": True}))
         self.assertIn("only the homepage", self.problem(about="See https://codeninety.com/x"))
 
+    def test_keywords_fit_every_site(self) -> None:
+        good = raw_settings()["keywords"]
+        self.assertEqual(project.topic("Example  Server 2.0"), "example-server-2.0")
+        self.assertIn("keywords must be a list", self.problem(keywords=None))
+        for wrong in ([], good[:4], [f"term {n}" for n in range(11)], [*good, "mcp SERVER"]):
+            self.assertIn("5 to 10 different", self.problem(keywords=wrong))
+        for word in ("C++", "a, b", "-x", "x" * 36, "caf\u00e9"):
+            self.assertIn("may only hold", self.problem(keywords=[*good, word]))
+        settings(keywords=[*good, "x" * 35])
+        self.assertIn("only the homepage", self.problem(keywords=[*good, "codeninety.com"]))
+
+    def test_maintainer_is_short_plain_text(self) -> None:
+        self.assertIn("maintainer is missing", self.problem(maintainer=""))
+        for wrong in ("x" * 61, "[Code](x)", "a\nb", "<b>Code</b>"):
+            self.assertIn("maintainer must be plain", self.problem(maintainer=wrong))
+        self.assertIn("only the homepage", self.problem(maintainer="codeninety.com"))
+
     def test_fields_of_sites_that_are_off_may_be_left_out(self) -> None:
         off = dict.fromkeys(("pypi", "mcp_registry", "dockerhub", "anaconda"), False)
         raw = {**raw_settings(), "sites": {**off, "zenodo": True, "codeberg": True}}
@@ -71,7 +88,7 @@ class SettingsRules(unittest.TestCase):
         self.assertIn("<p>You need:</p>", text)
         self.assertNotIn("<p></p>", text)
         self.assertEqual(text.count("codeninety.com"), 1)
-        for key in ("homepage", "about", "usage", "licence"):
+        for key in ("homepage", "maintainer", "about", "usage", "licence"):
             with self.assertRaises(KitError):
                 project.parse_settings({**raw, key: ""})
 
@@ -172,6 +189,19 @@ class Texts(unittest.TestCase):
         labels = texts.docker_labels(settings(), version="1.2.3", revision="abc", created="now")
         for text in (texts.conda_description(settings()), labels):
             self.assertEqual(text.count("codeninety.com"), 0)
+
+    def test_link_says_who_maintains_it(self) -> None:
+        home = settings().homepage
+        self.assertTrue(
+            texts.docker_overview(settings()).endswith(
+                f"\n\nMaintained by [Code Ninety, example & more]({home})\n"
+            )
+        )
+        self.assertTrue(
+            texts.zenodo_description(settings()).endswith(
+                f'<p>Maintained by <a href="{home}">Code Ninety, example &amp; more</a></p>'
+            )
+        )
 
     def test_html_is_escaped(self) -> None:
         self.assertIn("one thing &amp; does", texts.zenodo_description(settings()))

@@ -47,8 +47,8 @@ def docker_overview(settings: Settings) -> str:
         "- Platforms: `linux/amd64` and `linux/arm64`\n"
         "- Runs as a user without root rights (uid 10001) and opens no port",
         "## Links",
-        f"- [Source code, all settings and issues]({settings.github})\n"
-        f"- [Homepage]({settings.homepage})",
+        f"- [Source code, all settings and issues]({settings.github})",
+        f"Maintained by [{settings.maintainer}]({settings.homepage})",
     ]
     return "\n\n".join(parts) + "\n"
 
@@ -87,5 +87,6 @@ def zenodo_description(settings: Settings) -> str:
         f"<p>How to use it:</p><pre>{html.escape(settings.usage)}</pre>"
         + (f"<p>{intro}</p><ul>{needs}</ul>" if needs else "")
         + f'<p><a href="{html.escape(settings.github)}">Source code</a></p>'
-        + f'<p><a href="{html.escape(settings.homepage)}">Homepage</a></p>'
+        + f'<p>Maintained by <a href="{html.escape(settings.homepage)}">'
+        + f"{html.escape(settings.maintainer)}</a></p>"
     )

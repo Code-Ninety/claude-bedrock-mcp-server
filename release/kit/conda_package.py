@@ -30,7 +30,10 @@ def conda_spec(requirement: str) -> str:
 
 
 def make_recipe(settings: Settings, manifest: Manifest, wheel: str, licence: str) -> dict[str, Any]:
-    """Recipe in the rattler-build format. Optional parts become version limits only."""
+    """Recipe in the rattler-build format. Optional parts become version limits only.
+
+    The format has no field for keywords; an unknown field would stop the build.
+    """
     module = manifest.commands[settings.package].split(":")[0].split(".")[0]
     python = f"python {manifest.requires_python}"
     optional = [conda_spec(d) for e in settings.image_extras for d in manifest.extras[e]]

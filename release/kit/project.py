@@ -21,6 +21,7 @@ TEXT_FIELDS = (
     "account",
     "repository",
     "homepage",
+    "maintainer",
     "licence",
     "short_text",
     "about",
@@ -37,8 +38,10 @@ ONLY_FOR = {
     "sample_mode": NEEDS_WHEEL,
     "smoke_tool": ("dockerhub",),
 }
-LIST_FIELDS = ("needs", "live_env", "image_extras")
+LIST_FIELDS = ("keywords", "needs", "live_env", "image_extras")
 SHORT_TEXT_LIMIT = 100
+MAINTAINER_LIMIT = 60
+TOPIC_LIMIT = 35  # Codeberg
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "settings.json"
 
 
@@ -51,6 +54,7 @@ class Settings:
     account: str
     repository: str
     homepage: str
+    maintainer: str
     licence: str
     short_text: str
     about: str
@@ -59,6 +63,7 @@ class Settings:
     image: str
     sample_mode: str
     smoke_tool: str
+    keywords: tuple[str, ...]
     needs: tuple[str, ...]
     live_env: tuple[str, ...]
     image_extras: tuple[str, ...]
@@ -104,6 +109,28 @@ def homepage_problem(value: str) -> str | None:
     return None
 
 
+def topic(keyword: str) -> str:
+    """The keyword as a Codeberg topic: small letters, with - for each space."""
+    return "-".join(keyword.lower().split())
+
+
+def keyword_problems(value: Any) -> list[str]:
+    """Check the number of keywords and that each one can also be a Codeberg topic."""
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        return []  # reported with the other lists
+    problems = []
+    topics = [topic(v) for v in value]
+    if not 5 <= len(topics) <= 10 or len(set(topics)) != len(topics):
+        problems.append("keywords must hold 5 to 10 different terms")
+    for word, name in zip(value, topics, strict=True):
+        if len(name) > TOPIC_LIMIT or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", name):
+            problems.append(
+                f"keyword {word!r} may only hold letters, digits, spaces, . and -, "
+                f"and at most {TOPIC_LIMIT} characters"
+            )
+    return problems
+
+
 def _optional(key: str, sites: Any) -> bool:
     """True when no site that is on uses this field."""
     users = ONLY_FOR.get(key)
@@ -134,6 +161,13 @@ def parse_settings(raw: Any) -> Settings:
         problems.append(wrong)
     if len(str(raw.get("short_text", ""))) > SHORT_TEXT_LIMIT:
         problems.append(f"short_text is longer than {SHORT_TEXT_LIMIT} characters")
+    maintainer = str(raw.get("maintainer", ""))
+    if len(maintainer) > MAINTAINER_LIMIT or re.search(r"[\[\]()<>*_`\\\n]", maintainer):
+        problems.append(
+            f"maintainer must be plain text of at most {MAINTAINER_LIMIT} characters, "
+            "without brackets or formatting"
+        )
+    problems += keyword_problems(raw.get("keywords"))
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", str(raw.get("repository", ""))):
         problems.append("repository must look like Owner/name")
     for key in ("account", "image"):
