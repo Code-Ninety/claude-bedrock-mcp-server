@@ -310,8 +310,8 @@ jobs:
           TOOL="$(python -c "import json; print(json.load(open('release/settings.json'))['smoke_tool'])")"
           python release/kit/smoke.py "$TOOL" -- docker run --rm -i --platform linux/arm64 kit-test:arm64
 
-      # The only step that gets the Docker Hub key. The action hands it to "docker login"
-      # over standard input and signs out again at the end of the job.
+      # The action hands the key to "docker login" over standard input and signs out again
+      # at the end of the job.
       - name: Sign in to Docker Hub
         if: steps.state.outputs.build == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -335,8 +335,10 @@ jobs:
           sbom: generator=docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
           tags: ${{ steps.state.outputs.tags }}
 
-      - name: Check the texts of the Docker Hub page
+      - name: Write the texts of the Docker Hub page
         run: python release/kit/dockerhub.py page
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   anaconda:
     name: Anaconda.org

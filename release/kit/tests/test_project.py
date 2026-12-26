@@ -235,11 +235,13 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("secrets.", text, name)
                 self.assertNotIn("id-token", text, name)
 
-    def test_each_key_is_used_in_one_place(self) -> None:
+    def test_each_key_is_used_only_where_it_is_needed(self) -> None:
+        """One step each; Docker Hub two: "docker login" for the image, and the page's texts."""
         text = self.files["publish.yml"]
         keys = re.findall(r"secrets\.(\w+)", text)
+        docker = ["DOCKERHUB_TOKEN", "DOCKERHUB_TOKEN"]
         self.assertEqual(
-            sorted(keys), ["ANACONDA_TOKEN", "CODEBERG_TOKEN", "DOCKERHUB_TOKEN", "ZENODO_TOKEN"]
+            sorted(keys), ["ANACONDA_TOKEN", "CODEBERG_TOKEN", *docker, "ZENODO_TOKEN"]
         )
         self.assertNotRegex(text, r"secrets: inherit|toJSON\(secrets")
 

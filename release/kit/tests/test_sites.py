@@ -86,17 +86,49 @@ class DockerHub(SiteTest):
             (False, ["codeninety/example-server:1.9.0"]),
         )
 
-    def test_page_texts_are_shown_until_they_are_there(self) -> None:
+    def page_site(self, *, may_edit: bool = True) -> tuple[str, dict[str, Any], list[str]]:
         page: dict[str, Any] = {"description": "", "full_description": None}
-        base = self.serve(lambda *_: (200, page))
+        seen: list[str] = []
+
+        def route(method: str, path: str, body: bytes) -> Answer:
+            seen.append(f"{method} {path}")
+            if path == "/v2/auth/token":
+                login = json.loads(body)
+                good = login == {"identifier": "codeninety", "secret": KEY}
+                return (200, {"access_token": "short-lived"}) if good else (401, {})
+            if method == "PATCH":
+                if not may_edit:
+                    return 403, {"detail": "access denied"}
+                page.update(json.loads(body))
+            return 200, page
+
+        return self.serve(route), page, seen
+
+    def test_page_texts_are_written_once(self) -> None:
+        base, page, seen = self.page_site()
         with self.quiet() as text:
-            dockerhub.check_page(settings(), base)
-        self.assertIn("Paste them in once", text.getvalue())
-        page["description"] = settings().short_text
-        page["full_description"] = texts.docker_overview(settings())
+            dockerhub.update_page(settings(), KEY, dry_run=False, base=base)
+            dockerhub.update_page(settings(), KEY, dry_run=False, base=base)
+        self.assertEqual(page["description"], settings().short_text)
+        self.assertEqual(page["full_description"], texts.docker_overview(settings()))
+        self.assertEqual(sum(line.startswith("PATCH") for line in seen), 1)
+        self.assertNotIn(KEY, text.getvalue())
+
+    def test_dry_run_only_signs_in(self) -> None:
+        base, page, seen = self.page_site()
         with self.quiet() as text:
-            dockerhub.check_page(settings(), base)
-        self.assertNotIn("Paste", text.getvalue())
+            dockerhub.update_page(settings(), KEY, dry_run=True, base=base)
+        self.assertIn("would write", text.getvalue())
+        self.assertFalse([line for line in seen if line.startswith("PATCH")])
+        self.assertEqual(page["description"], "")
+
+    def test_key_that_may_not_edit_is_said_clearly(self) -> None:
+        base, _, _ = self.page_site(may_edit=False)
+        with self.assertRaisesRegex(web.KitError, "Read, Write, Delete"):
+            dockerhub.update_page(settings(), KEY, dry_run=False, base=base)
+        with self.assertRaisesRegex(web.KitError, "did not accept the key") as caught:
+            dockerhub.update_page(settings(), "wrong", dry_run=False, base=base)
+        self.assertNotIn("wrong", str(caught.exception))
 
 
 class Anaconda(SiteTest):
