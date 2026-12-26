@@ -146,6 +146,6 @@ Each line of the file holds either an `answer` with its `chunks`, or a `query` t
 
 [Issues](https://github.com/Code-Ninety/claude-bedrock-mcp-server/issues) | [Changelog](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/CHANGELOG.md) | [Contributing](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/CONTRIBUTING.md) | [Security](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/SECURITY.md) | [MIT license](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/LICENSE)
 
-If you want someone to set this up in your AWS account, this page explains how that works: [AI implementation partner](https://codeninety.com/services/ai-implementation-partner).
+Code Ninety builds Claude systems on Amazon Bedrock, and two of them are live in US insurance. How a setup in your own AWS account works: [AI implementation partner](https://codeninety.com/services/ai-implementation-partner).
 
 Maintained by [Code Ninety, Claude consulting](https://codeninety.com/services/anthropic-partner)
