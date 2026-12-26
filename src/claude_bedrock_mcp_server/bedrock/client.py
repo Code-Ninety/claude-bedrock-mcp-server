@@ -23,6 +23,7 @@ from claude_bedrock_mcp_server.bedrock.models import (
     extract_guardrail_reason,
     parse_retrieved_chunk,
 )
+from claude_bedrock_mcp_server.claude_models import inference_config
 from claude_bedrock_mcp_server.exceptions import (
     BedrockAPIError,
     BedrockGuardrailError,
@@ -128,7 +129,7 @@ class BedrockGateway:
         kwargs: dict[str, Any] = {
             "modelId": model_id,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            "inferenceConfig": {"maxTokens": max_tokens, "temperature": temperature},
+            "inferenceConfig": inference_config(model_id, max_tokens, temperature),
         }
         if system_prompt and system_prompt.strip():
             kwargs["system"] = [{"text": system_prompt.strip()}]

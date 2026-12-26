@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from claude_bedrock_mcp_server.claude_models import DEFAULT_MODEL_ID
 from claude_bedrock_mcp_server.exceptions import BedrockConfigError
 
 ExecutionMode = Literal["sandbox", "live"]
@@ -28,6 +29,10 @@ _CLAUDE_PREFIXES = (
     "us.anthropic.claude-",
     "eu.anthropic.claude-",
     "apac.anthropic.claude-",
+    "au.anthropic.claude-",
+    "ca.anthropic.claude-",
+    "in.anthropic.claude-",
+    "jp.anthropic.claude-",
     "global.anthropic.claude-",
 )
 _KB_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
@@ -58,7 +63,7 @@ class Settings(BaseSettings):
     aws_region: str = Field(default="us-east-1", validation_alias="AWS_REGION")
     knowledge_base_id: str | None = None
     default_model_id: str = Field(
-        default="us.anthropic.claude-sonnet-4-20250514-v1:0",
+        default=DEFAULT_MODEL_ID,
         validation_alias="BEDROCK_MODEL_ID",
     )
     guardrail_id: str | None = None
@@ -66,7 +71,9 @@ class Settings(BaseSettings):
 
     max_session_usd: Decimal = Decimal("5.00")
     max_pages: int = Field(default=10, ge=1, le=50)
-    max_tokens: int = Field(default=1024, ge=1, le=8192)
+    # Claude 5 models think before they answer, and AWS counts that thinking in this limit.
+    max_tokens: int = Field(default=4096, ge=1, le=8192)
+    # Only sent to models that accept it, see claude_models.py.
     temperature: float = Field(default=0.2, ge=0.0, le=1.0)
     max_retries: int = Field(default=3, ge=0, le=10)
     retry_base_delay_sec: float = Field(default=0.5, ge=0.0, le=30.0)

@@ -7,6 +7,13 @@ import uuid
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
+from claude_bedrock_mcp_server.claude_models import (
+    REGIONAL_FACTOR,
+    RETIRED_FAMILIES,
+    LongPromptRates,
+    find_model,
+    parse_model_id,
+)
 from claude_bedrock_mcp_server.exceptions import BedrockBudgetError, BedrockValidationError
 
 _ONE_MILLION = Decimal("1000000")
@@ -15,11 +22,12 @@ _USD_QUANT = Decimal("0.000001")
 
 @dataclass(frozen=True)
 class ModelPricing:
-    """Per-1M-token USD rates for an AWS Bedrock Claude model family."""
+    """Per-1M-token USD rates for one Claude model as it is called."""
 
     family: str
     input_per_1m: Decimal
     output_per_1m: Decimal
+    long_prompt: LongPromptRates | None = None
 
 
 @dataclass(frozen=True)
@@ -47,35 +55,48 @@ class BudgetStatus:
         }
 
 
-_CLAUDE_PRICING_TABLE: tuple[ModelPricing, ...] = (
-    ModelPricing("claude-opus-4", Decimal("15.00"), Decimal("75.00")),
-    ModelPricing("claude-sonnet-4", Decimal("3.00"), Decimal("15.00")),
-    ModelPricing("claude-3-7-sonnet", Decimal("3.00"), Decimal("15.00")),
-    ModelPricing("claude-3-5-sonnet", Decimal("3.00"), Decimal("15.00")),
-    ModelPricing("claude-3-5-haiku", Decimal("0.80"), Decimal("4.00")),
-    ModelPricing("claude-3-haiku", Decimal("0.25"), Decimal("1.25")),
-)
-
-
 def resolve_model_pricing(model_id: str) -> ModelPricing:
-    """Resolve USD pricing for a Claude Bedrock model ID or inference profile."""
-    normalized = model_id.strip().lower()
-    if "anthropic.claude-" not in normalized:
+    """Return the USD rates for a model ID, with the AWS surcharge for regional profiles."""
+    reference = parse_model_id(model_id)
+    if reference is None:
         raise BedrockValidationError(
-            f"Unsupported model_id '{model_id}'. Only Anthropic Claude Bedrock models are allowed."
+            f"Unsupported model_id '{model_id}'. Only Anthropic Claude Bedrock models are allowed.",
+            client_reason="The model ID is not a Claude model on Amazon Bedrock.",
         )
-    for pricing in _CLAUDE_PRICING_TABLE:
-        if pricing.family in normalized:
-            return pricing
-    raise BedrockValidationError(
-        f"No FinOps pricing entry found for Claude model_id '{model_id}'."
+    if reference.family in RETIRED_FAMILIES:
+        reason = f"AWS no longer offers {reference.family}. Choose a current Claude model."
+        raise BedrockValidationError(f"{reason} (model_id '{model_id}')", client_reason=reason)
+    model = find_model(model_id)
+    if model is None:
+        raise BedrockValidationError(
+            f"No FinOps pricing entry found for Claude model_id '{model_id}'.",
+            client_reason=(
+                "This server has no price for that Claude model, so it cannot apply the cost limit."
+            ),
+        )
+    surcharged = model.regional_surcharge and not reference.is_global
+    factor = REGIONAL_FACTOR if surcharged else Decimal("1")
+    long_prompt = model.long_prompt
+    return ModelPricing(
+        family=model.family,
+        input_per_1m=model.input_per_1m * factor,
+        output_per_1m=model.output_per_1m * factor,
+        long_prompt=long_prompt
+        and LongPromptRates(
+            above_tokens=long_prompt.above_tokens,
+            input_per_1m=long_prompt.input_per_1m * factor,
+            output_per_1m=long_prompt.output_per_1m * factor,
+        ),
     )
 
 
 def compute_decimal_cost(pricing: ModelPricing, input_tokens: int, output_tokens: int) -> Decimal:
     """Compute exact USD cost using Decimal arithmetic without binary float rounding."""
-    in_cost = (Decimal(max(0, input_tokens)) * pricing.input_per_1m) / _ONE_MILLION
-    out_cost = (Decimal(max(0, output_tokens)) * pricing.output_per_1m) / _ONE_MILLION
+    rates: ModelPricing | LongPromptRates = pricing
+    if pricing.long_prompt is not None and input_tokens > pricing.long_prompt.above_tokens:
+        rates = pricing.long_prompt
+    in_cost = (Decimal(max(0, input_tokens)) * rates.input_per_1m) / _ONE_MILLION
+    out_cost = (Decimal(max(0, output_tokens)) * rates.output_per_1m) / _ONE_MILLION
     return (in_cost + out_cost).quantize(_USD_QUANT, rounding=ROUND_HALF_UP)
 
 

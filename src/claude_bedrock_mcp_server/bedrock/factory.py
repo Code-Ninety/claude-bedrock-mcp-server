@@ -50,7 +50,7 @@ def create_bedrock_gateway(
     # Disable botocore's built-in retries so BedrockGateway._call_with_retry owns retry/backoff.
     client_config = botocore_config.Config(
         connect_timeout=10,
-        read_timeout=60,
+        read_timeout=300,
         retries={"max_attempts": 1},
     )
     runtime_client = cast(

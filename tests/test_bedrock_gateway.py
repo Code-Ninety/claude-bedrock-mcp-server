@@ -122,7 +122,7 @@ async def test_converse_exact_payload_contract() -> None:
     gw = BedrockGateway(runtime_client=runtime, agent_client=agent)
 
     res = await gw.converse_claude(
-        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+        model_id="global.anthropic.claude-sonnet-4-6",
         prompt="Summarize KMS policy",
         system_prompt="Be concise",
         max_tokens=256,
@@ -150,7 +150,7 @@ async def test_converse_omits_optional_system_and_guardrail_when_unset() -> None
     gw = BedrockGateway(runtime_client=runtime, agent_client=agent)
 
     res = await gw.converse_claude(
-        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+        model_id="global.anthropic.claude-sonnet-4-6",
         prompt="Hello",
     )
     assert res.guardrail_action == "NONE"
@@ -175,7 +175,7 @@ async def test_retry_exponential_backoff_on_throttling() -> None:
         jitter_fn=lambda: 0.0,
     )
     res = await gw.converse_claude(
-        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+        model_id="global.anthropic.claude-sonnet-4-6",
         prompt="Retry test",
     )
     assert res.text == "Verified."
@@ -200,7 +200,7 @@ async def test_retry_adds_bounded_jitter() -> None:
         jitter_fn=lambda: 0.15,
     )
     await gw_det.converse_claude(
-        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0", prompt="Jitter test"
+        model_id="global.anthropic.claude-sonnet-4-6", prompt="Jitter test"
     )
     assert deterministic_delays == pytest.approx([0.65, 1.15])
 
@@ -217,7 +217,7 @@ async def test_retry_adds_bounded_jitter() -> None:
         sleep_fn=record_def,
     )
     await gw_def.converse_claude(
-        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0", prompt="Default jitter"
+        model_id="global.anthropic.claude-sonnet-4-6", prompt="Default jitter"
     )
     assert 0.5 <= default_delays[0] <= 0.75
     assert 1.0 <= default_delays[1] <= 1.25
@@ -242,7 +242,7 @@ async def test_converse_guardrail_intervened_raises_error() -> None:
     gw = BedrockGateway(runtime_client=InterveningRuntime(), agent_client=PaginatedAgentClient([]))
     with pytest.raises(BedrockGuardrailError, match="guardrail_intervened") as exc_info:
         await gw.converse_claude(
-            model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+            model_id="global.anthropic.claude-sonnet-4-6",
             prompt="Restricted topic",
             guardrail_id="gr-123",
             guardrail_version="1",
@@ -290,7 +290,7 @@ async def test_retry_exhaustion_raises_bedrock_api_error() -> None:
     )
     with pytest.raises(BedrockAPIError) as exc_info:
         await gw.converse_claude(
-            model_id="us.anthropic.claude-sonnet-4-20250514-v1:0", prompt="Fail"
+            model_id="global.anthropic.claude-sonnet-4-6", prompt="Fail"
         )
     assert exc_info.value.aws_error_code == "ThrottlingException"
 
@@ -308,7 +308,7 @@ async def test_non_retryable_aws_error_fails_immediately() -> None:
     )
     with pytest.raises(BedrockAPIError) as exc_info:
         await gw.converse_claude(
-            model_id="us.anthropic.claude-sonnet-4-20250514-v1:0", prompt="Bad"
+            model_id="global.anthropic.claude-sonnet-4-6", prompt="Bad"
         )
     assert exc_info.value.aws_error_code == "ValidationException"
     assert delays == []
@@ -443,7 +443,7 @@ def test_live_gateway_configures_botocore_timeouts_and_single_attempt(
     gw = create_bedrock_gateway(cfg)
     assert isinstance(gw, BedrockGateway)
     assert created_configs == [
-        {"connect_timeout": 10, "read_timeout": 60, "retries": {"max_attempts": 1}}
+        {"connect_timeout": 10, "read_timeout": 300, "retries": {"max_attempts": 1}}
     ]
     assert [c[0] for c in client_calls] == ["bedrock-runtime", "bedrock-agent-runtime"]
     assert all(c[1] == "us-west-2" and isinstance(c[2], FakeConfig) for c in client_calls)

@@ -41,7 +41,7 @@ from claude_bedrock_mcp_server.runtime import (
 
 def test_decimal_budget_atomic_reserve_reconcile_and_release() -> None:
     ledger = BudgetLedger(max_session_usd=Decimal("0.020000"))
-    model = "us.anthropic.claude-sonnet-4-20250514-v1:0"
+    model = "global.anthropic.claude-sonnet-4-6"
 
     # Reserve worst-case: 100 input + 500 output = 0.0003 + 0.0075 = 0.007800 USD
     res_id = ledger.reserve_budget(model, 100, 500)
@@ -74,7 +74,7 @@ def test_decimal_budget_atomic_reserve_reconcile_and_release() -> None:
 def test_concurrent_reserve_budget_prevents_toctou_overshoot() -> None:
     # Each call reserves 1000 in + 500 out = 0.010500 USD; cap allows at most 2 concurrent calls.
     ledger = BudgetLedger(max_session_usd=Decimal("0.025000"))
-    model = "us.anthropic.claude-sonnet-4-20250514-v1:0"
+    model = "global.anthropic.claude-sonnet-4-6"
 
     def attempt_reserve(_: int) -> str | None:
         try:
@@ -116,7 +116,7 @@ async def test_execute_converse_accounts_for_system_prompt_and_releases_on_error
 
     # Large system_prompt pushes input tokens over cap even though prompt is tiny
     with pytest.raises(BedrockBudgetError, match="Budget reservation rejected"):
-        await execute_converse(deps, prompt="hi", system_prompt="s" * 12000, max_tokens=200)
+        await execute_converse(deps, prompt="hi", system_prompt="s" * 16000, max_tokens=200)
 
     # Failed Bedrock call releases reservation back to full remaining budget
     with pytest.raises(BedrockAPIError):
@@ -131,8 +131,8 @@ async def test_execute_converse_accounts_for_system_prompt_and_releases_on_error
 @pytest.mark.parametrize(
     ("model_id", "expected_family"),
     [
-        ("eu.anthropic.claude-opus-4-20250514-v1:0", "claude-opus-4"),
-        ("apac.anthropic.claude-3-5-haiku-20241022-v1:0", "claude-3-5-haiku"),
+        ("eu.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"),
+        ("jp.anthropic.claude-haiku-4-5-20251001-v1:0", "claude-haiku-4-5"),
     ],
 )
 def test_regional_inference_profile_pricing(model_id: str, expected_family: str) -> None:
@@ -347,7 +347,7 @@ def test_audit_logger_bounded_deque_and_zero_raw_pii() -> None:
         audit.record(
             tool_name=f"tool_{idx}",
             mode="sandbox",
-            model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+            model_id="global.anthropic.claude-sonnet-4-6",
             cost_usd=Decimal("0.001000"),
             outcome="success",
             params={"prompt": f"secret-AKIAIOSFODNN7EXAMPLE-{idx}"},

@@ -16,8 +16,8 @@ from claude_bedrock_mcp_server.runtime import (
     execute_converse,
     execute_grounded_rag,
     execute_retrieve,
-    run_governed,
 )
+from claude_bedrock_mcp_server.tool_runner import run_tool
 
 
 def create_mcp_server(deps: ServerDependencies | None = None) -> MCPServer[Any]:
@@ -62,7 +62,7 @@ def create_mcp_server(deps: ServerDependencies | None = None) -> MCPServer[Any]:
             )
             return payload, Decimal("0.000000")
 
-        return await run_governed(
+        return await run_tool(
             ctx,
             tool_name="bedrock_retrieve_knowledge",
             params=params,
@@ -102,7 +102,7 @@ def create_mcp_server(deps: ServerDependencies | None = None) -> MCPServer[Any]:
                 temperature=temperature,
             )
 
-        return await run_governed(
+        return await run_tool(
             ctx,
             tool_name="bedrock_converse_claude",
             params=params,
@@ -139,7 +139,7 @@ def create_mcp_server(deps: ServerDependencies | None = None) -> MCPServer[Any]:
                 knowledge_base_id=knowledge_base_id,
             )
 
-        return await run_governed(
+        return await run_tool(
             ctx,
             tool_name="bedrock_grounded_rag",
             params=params,
@@ -172,7 +172,7 @@ def create_mcp_server(deps: ServerDependencies | None = None) -> MCPServer[Any]:
             report = ctx.evaluator.evaluate(answer=answer, chunks=parsed)
             return report.to_dict(), Decimal("0.000000")
 
-        return await run_governed(
+        return await run_tool(
             ctx,
             tool_name="bedrock_evaluate_rag_response",
             params=params,
@@ -200,7 +200,7 @@ def create_mcp_server(deps: ServerDependencies | None = None) -> MCPServer[Any]:
                 Decimal("0.000000"),
             )
 
-        return await run_governed(
+        return await run_tool(
             ctx,
             tool_name="bedrock_get_budget_status",
             params=params,

@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from claude_bedrock_mcp_server.bedrock.models import RetrievedChunk
+from claude_bedrock_mcp_server.claude_models import ignored_parameters
 from claude_bedrock_mcp_server.dependencies import ServerDependencies as ServerDependencies
 from claude_bedrock_mcp_server.exceptions import (
     BedrockEvalError,
@@ -166,6 +167,7 @@ async def execute_converse(
             "output_tokens": result.usage.output_tokens,
         },
         "cost_usd": str(call_cost),
+        **ignored_parameters(resolved_model, temperature=temperature),
     }
     return payload, call_cost
 
@@ -212,6 +214,7 @@ async def execute_grounded_rag(
             "answer": converse_payload["response"],
             "cost_usd": converse_payload["cost_usd"],
             "usage": converse_payload["usage"],
+            "stop_reason": converse_payload["stop_reason"],
             "retrieval": retrieval_payload,
             "evaluation": report.to_dict(),
         },

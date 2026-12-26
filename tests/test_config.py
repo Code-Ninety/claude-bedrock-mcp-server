@@ -57,6 +57,12 @@ def test_live_mode_accepts_valid_aws_identifiers() -> None:
     cfg.validate_for_live_mode()
 
 
+@pytest.mark.parametrize("geography", ["global", "us", "eu", "apac", "au", "ca", "in", "jp"])
+def test_inference_profiles_of_every_geography_accepted(geography: str) -> None:
+    model_id = f"{geography}.anthropic.claude-haiku-5-5"
+    assert Settings(default_model_id=model_id).default_model_id == model_id
+
+
 def test_non_claude_model_id_rejected() -> None:
     with pytest.raises(ValidationError, match="Anthropic Claude"):
         Settings(default_model_id="amazon.titan-text-express-v1")

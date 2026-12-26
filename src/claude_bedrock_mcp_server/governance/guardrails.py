@@ -114,7 +114,11 @@ def scan_untrusted_context(chunks: Sequence[RetrievedChunk | str]) -> None:
             for pattern in _INJECTION_PATTERNS:
                 if pattern.search(text):
                     raise BedrockGuardrailError(
-                        f"Indirect prompt injection detected in retrieved context '{chunk_label}'."
+                        f"Indirect prompt injection detected in retrieved context '{chunk_label}'.",
+                        client_reason=(
+                            "A passage from the Knowledge Base contains a prompt injection phrase, "
+                            "so it was not sent to Claude."
+                        ),
                     )
 
 
@@ -137,7 +141,10 @@ class GuardrailEnforcer:
         for pattern in _INJECTION_PATTERNS:
             if pattern.search(text):
                 raise BedrockGuardrailError(
-                    "Input blocked by local prompt-injection policy before Bedrock invocation."
+                    "Input blocked by local prompt-injection policy before Bedrock invocation.",
+                    client_reason=(
+                        "The input contains a prompt injection phrase, so nothing was sent to AWS."
+                    ),
                 )
 
     def scan_untrusted_context(self, chunks: Sequence[RetrievedChunk | str]) -> None:
@@ -174,4 +181,7 @@ class GuardrailEnforcer:
         )
         if decision.blocked:
             reason = decision.outputs[0] if decision.outputs else f"Blocked on {source} guardrail"
-            raise BedrockGuardrailError(f"AWS Bedrock Guardrail intervened ({source}): {reason}")
+            raise BedrockGuardrailError(
+                f"AWS Bedrock Guardrail intervened ({source}): {reason}",
+                client_reason=f"Your Bedrock guardrail blocked the {source.lower()}.",
+            )
