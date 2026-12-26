@@ -1,68 +1,475 @@
-name: Publish to PyPI and MCP Registry
+# Part of the release kit: the same file in every project. Do not edit it here.
+# What differs per project is in release/settings.json. PyPI and the MCP registry trust
+# the file name "publish.yml" and the environment "pypi", so neither may be renamed.
+name: Publish release
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag, for example v1.2.3"
+        type: string
+        required: true
+      dry_run:
+        description: "Dry run: build and check everything, post nothing"
+        type: boolean
+        default: true
+      pypi:
+        description: "PyPI"
+        type: boolean
+        default: false
+      mcp_registry:
+        description: "MCP registry"
+        type: boolean
+        default: false
+      dockerhub:
+        description: "Docker Hub"
+        type: boolean
+        default: true
+      anaconda:
+        description: "Anaconda.org"
+        type: boolean
+        default: true
+      zenodo:
+        description: "Zenodo"
+        type: boolean
+        default: true
+      codeberg:
+        description: "Codeberg"
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
 
 jobs:
-  build-and-publish:
+  # Every other job waits for this one. It has no key. If the settings are not complete or
+  # the homepage differs anywhere, it fails and nothing is posted.
+  prepare:
+    name: Check settings and build
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/claude-bedrock-mcp-server
+    timeout-minutes: 15
     permissions:
-      id-token: write
       contents: read
-
+    outputs:
+      package: ${{ steps.plan.outputs.package }}
+      version: ${{ steps.plan.outputs.version }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      revision: ${{ steps.plan.outputs.revision }}
+      created: ${{ steps.plan.outputs.created }}
+      pypi: ${{ steps.plan.outputs.pypi }}
+      mcp_registry: ${{ steps.plan.outputs.mcp_registry }}
+      dockerhub: ${{ steps.plan.outputs.dockerhub }}
+      anaconda: ${{ steps.plan.outputs.anaconda }}
+      zenodo: ${{ steps.plan.outputs.zenodo }}
+      codeberg: ${{ steps.plan.outputs.codeberg }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Check out the release kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Check out the released source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
+          path: source
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Install build tooling
-        run: python -m pip install --upgrade pip build
+      - name: Test the release kit
+        run: python -m unittest discover -s release/kit/tests
 
-      - name: Build sdist and wheel
-        run: python -m build
+      - name: Check the settings and choose the sites
+        id: plan
+        run: python release/kit/plan.py
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SITE_PYPI: ${{ inputs.pypi }}
+          SITE_MCP_REGISTRY: ${{ inputs.mcp_registry }}
+          SITE_DOCKERHUB: ${{ inputs.dockerhub }}
+          SITE_ANACONDA: ${{ inputs.anaconda }}
+          SITE_ZENODO: ${{ inputs.zenodo }}
+          SITE_CODEBERG: ${{ inputs.codeberg }}
 
-      - name: Publish distribution to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Build the package
+        if: steps.plan.outputs.wheel == 'true'
+        run: |
+          python -m pip install --disable-pip-version-check build==1.6.1 twine==7.0.0
+          python -m build --outdir dist source
+          python -m twine check --strict dist/*
 
-  publish-mcp-registry:
-    needs: build-and-publish
+      - name: Pack the source
+        run: |
+          mkdir archive
+          NAME="${GITHUB_REPOSITORY#*/}-${VERSION}"
+          git -C source archive --format=zip --prefix="${NAME}/" --output="${PWD}/archive/${NAME}.zip" HEAD
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+
+      - name: Keep the package for the next jobs
+        if: steps.plan.outputs.wheel == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep the source archive for the next jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive
+          path: archive/
+          if-no-files-found: error
+          retention-days: 7
+
+  pypi:
+    name: PyPI
+    needs: prepare
+    if: needs.prepare.outputs.pypi == 'true' && needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/${{ needs.prepare.outputs.package }}
     permissions:
-      id-token: write
-      contents: read
-
+      id-token: write # PyPI trusted publishing
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
 
-      - name: Wait for PyPI metadata propagation
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+  mcp-registry:
+    name: MCP registry
+    needs: [prepare, pypi]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.mcp_registry == 'true' &&
+      (needs.pypi.result == 'success' || needs.pypi.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # sign-in to the MCP registry
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+    steps:
+      - name: Check out the release kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the released source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          path: source
+          persist-credentials: false
+
+      - name: See whether the version is already listed
+        id: state
+        run: python3 release/kit/registry.py state
+
+      - name: Install the registry's publisher
+        if: steps.state.outputs.publish == 'true'
         run: |
-          VERSION=$(python3 -c "import json; print(json.load(open('server.json'))['version'])")
-          for i in $(seq 1 12); do
-            if curl -sf "https://pypi.org/pypi/claude-bedrock-mcp-server/${VERSION}/json" | grep -q "mcp-name"; then
-              echo "PyPI ${VERSION} metadata verified."
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "Proceeding after propagation window."
+          curl -sSfL -o publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.44/mcp-publisher_linux_amd64.tar.gz"
+          echo "960236525986bbca8621766bee374a4c10c991293656c4350490ec87633acc0d  publisher.tar.gz" | sha256sum --check
+          tar xzf publisher.tar.gz mcp-publisher
 
-      - name: Install MCP Publisher CLI
+      - name: Publish to the MCP registry
+        if: steps.state.outputs.publish == 'true'
         run: |
-          curl -sSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
-          chmod +x mcp-publisher
+          ../mcp-publisher login github-oidc
+          ../mcp-publisher publish
+        working-directory: source
 
-      - name: Authenticate via GitHub OIDC
-        run: ./mcp-publisher login github-oidc
+  dockerhub:
+    name: Docker Hub
+    needs: [prepare, pypi]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.dockerhub == 'true' &&
+      (needs.pypi.result == 'success' || needs.pypi.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+    steps:
+      - name: Check out the release kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Publish to Official MCP Registry
-        run: ./mcp-publisher publish
+      - name: Check out the released source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          path: source
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: See whether the version is already there
+        id: state
+        run: python release/kit/dockerhub.py state
+        env:
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          CREATED: ${{ needs.prepare.outputs.created }}
+
+      - name: Set up emulation for arm64
+        if: steps.state.outputs.build == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+
+      - name: Set up Buildx
+        if: steps.state.outputs.build == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      - name: Build for amd64
+        if: steps.state.outputs.build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist
+          file: release/kit/Dockerfile
+          build-args: |
+            PACKAGE=${{ steps.state.outputs.package }}
+            EXTRAS=${{ steps.state.outputs.extras }}
+          labels: ${{ steps.state.outputs.labels }}
+          platforms: linux/amd64
+          load: true
+          tags: kit-test:amd64
+
+      - name: Try the amd64 image
+        if: steps.state.outputs.build == 'true'
+        run: |
+          test "$(docker run --rm --platform linux/amd64 --entrypoint id kit-test:amd64 -u)" = 10001
+          TOOL="$(python -c "import json; print(json.load(open('release/settings.json'))['smoke_tool'])")"
+          python release/kit/smoke.py "$TOOL" -- docker run --rm -i --platform linux/amd64 kit-test:amd64
+
+      - name: Build for arm64
+        if: steps.state.outputs.build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist
+          file: release/kit/Dockerfile
+          build-args: |
+            PACKAGE=${{ steps.state.outputs.package }}
+            EXTRAS=${{ steps.state.outputs.extras }}
+          labels: ${{ steps.state.outputs.labels }}
+          platforms: linux/arm64
+          load: true
+          tags: kit-test:arm64
+
+      - name: Try the arm64 image
+        if: steps.state.outputs.build == 'true'
+        run: |
+          test "$(docker run --rm --platform linux/arm64 --entrypoint id kit-test:arm64 -u)" = 10001
+          TOOL="$(python -c "import json; print(json.load(open('release/settings.json'))['smoke_tool'])")"
+          python release/kit/smoke.py "$TOOL" -- docker run --rm -i --platform linux/arm64 kit-test:arm64
+
+      # The only step that gets the Docker Hub key. The action hands it to "docker login"
+      # over standard input and signs out again at the end of the job.
+      - name: Sign in to Docker Hub
+        if: steps.state.outputs.build == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ steps.state.outputs.account }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push both platforms
+        if: steps.state.outputs.push == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist
+          file: release/kit/Dockerfile
+          build-args: |
+            PACKAGE=${{ steps.state.outputs.package }}
+            EXTRAS=${{ steps.state.outputs.extras }}
+          labels: ${{ steps.state.outputs.labels }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: generator=docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+          tags: ${{ steps.state.outputs.tags }}
+
+      - name: Check the texts of the Docker Hub page
+        run: python release/kit/dockerhub.py page
+
+  anaconda:
+    name: Anaconda.org
+    needs: [prepare, pypi]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.anaconda == 'true' &&
+      (needs.pypi.result == 'success' || needs.pypi.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+    steps:
+      - name: Check out the release kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the released source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          path: source
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: See whether the version is already there
+        id: state
+        run: python release/kit/conda_package.py state
+
+      - name: Install the conda build tool
+        if: steps.state.outputs.build == 'true'
+        run: >-
+          python -m pip install --disable-pip-version-check --no-deps --only-binary=:all:
+          --require-hashes -r release/kit/requirements-conda.txt
+
+      - name: Build and test the conda package
+        if: steps.state.outputs.build == 'true'
+        run: python release/kit/conda_package.py build
+
+      - name: Upload to Anaconda.org
+        if: steps.state.outputs.build == 'true'
+        run: python release/kit/conda_package.py upload
+        env:
+          ANACONDA_TOKEN: ${{ secrets.ANACONDA_TOKEN }}
+
+  zenodo:
+    name: Zenodo
+    needs: [prepare, pypi]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.zenodo == 'true' &&
+      (needs.pypi.result == 'success' || needs.pypi.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+    steps:
+      - name: Check out the release kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the released source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          path: source
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Get the source archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archive
+          path: archive
+
+      # The first record is only saved as a draft; see the top of zenodo.py.
+      - name: Save the record on Zenodo
+        run: python release/kit/zenodo.py
+        env:
+          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+
+  codeberg:
+    name: Codeberg
+    needs: [prepare, pypi]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.codeberg == 'true' &&
+      (needs.pypi.result == 'success' || needs.pypi.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check out the release kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the default branch with its history and all tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Push to Codeberg
+        run: python release/kit/codeberg.py
+        env:
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}

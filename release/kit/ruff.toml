@@ -1,0 +1,10 @@
+# The kit runs on Python 3.12 in the workflow, whatever Python the project itself supports.
+target-version = "py311"
+line-length = 100
+src = ["."]
+
+[lint]
+select = ["E", "W", "F", "I", "B", "UP", "N", "SIM", "RUF"]
+
+[lint.per-file-ignores]
+"tests/*.py" = ["E402"]

@@ -1,0 +1,40 @@
+{
+  "name": "Claude on AWS Bedrock MCP Server",
+  "organisation": "Code Ninety",
+  "account": "codeninety",
+  "repository": "Code-Ninety/claude-bedrock-mcp-server",
+  "homepage": "https://codeninety.com/services/anthropic-partner",
+  "licence": "MIT",
+  "short_text": "MCP server for Claude on Amazon Bedrock with a cost cap and guardrails. Starts with sample data.",
+  "about": "An MCP server that gives AI clients five tools for Claude on Amazon Bedrock: search a Knowledge Base, send a prompt to Claude, answer with cited sources, score an answer against its sources, and read the session's spending. It stops a call that would go over the session's cost cap, masks patterns such as email addresses, card numbers and AWS access keys, and checks prompts for injection. A command for scoring answers in CI, bedrock-rag-eval, is included.",
+  "usage": "pip install claude-bedrock-mcp-server\nclaude-bedrock-mcp-server",
+  "needs": [
+    "An AWS account with access to a Claude model on Amazon Bedrock, and AWS credentials with permission to call it",
+    "A Bedrock Knowledge Base for the tools that search documents",
+    "The boto3 package (already in the Docker image; with pip install the aws extra)"
+  ],
+  "package": "claude-bedrock-mcp-server",
+  "image": "claude-bedrock-mcp-server",
+  "sample_mode": "By default it runs in sandbox mode: answers come from built-in sample data, no AWS account is needed and nothing is sent to AWS.",
+  "smoke_tool": "bedrock_get_budget_status",
+  "live_env": [
+    "BEDROCK_MODE=live",
+    "BEDROCK_MAX_SESSION_USD=5.00",
+    "AWS_REGION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "BEDROCK_KNOWLEDGE_BASE_ID"
+  ],
+  "image_extras": [
+    "aws"
+  ],
+  "sites": {
+    "pypi": true,
+    "mcp_registry": true,
+    "dockerhub": true,
+    "anaconda": true,
+    "zenodo": true,
+    "codeberg": true
+  }
+}
