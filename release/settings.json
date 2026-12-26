@@ -20,7 +20,7 @@
   ],
   "usage": "pip install claude-bedrock-mcp-server\nclaude-bedrock-mcp-server",
   "needs": [
-    "An AWS account with access to a Claude model on Amazon Bedrock, and AWS credentials with permission to call it. The built-in default model, Claude Sonnet 4, is no longer available, so set BEDROCK_MODEL_ID",
+    "An AWS account with access to a Claude model on Amazon Bedrock, and AWS credentials with permission to call it",
     "A Bedrock Knowledge Base for the tools that search documents",
     "The boto3 package (already in the Docker image; with pip install the aws extra)"
   ],
