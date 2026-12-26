@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.2.0] - 2026-12-27
+
+### Before you update
+- A model that AWS has switched off is now refused before the call, in sandbox mode too. This concerns Claude 3 Haiku, 3.5 Sonnet, 3.5 Haiku, 3.7 Sonnet, Sonnet 4 and Opus 4. If `BEDROCK_MODEL_ID` names one of them, change it.
+- The longest answer allowed is now 4096 tokens instead of 1024, so the server sets aside up to four times as much of the cost limit for each call. If `BEDROCK_MAX_SESSION_USD` is below about 0.05, raise it or set `BEDROCK_MAX_TOKENS`.
+- The cost shown changes, because the prices now follow the AWS price list.
+
+### Changed
+- The default model is Claude Sonnet 5.6 (`us.anthropic.claude-sonnet-5-6`). The old default, Claude Sonnet 4, was switched off by AWS on 14 October 2026. AWS keeps Sonnet 5.6 at least until 21 December 2027.
+- `BEDROCK_MAX_TOKENS` is 4096 by default, because Claude 5 models think before they answer and AWS counts the thinking in this limit.
+- The server waits up to 300 seconds for an answer instead of 60.
+
+### Added
+- Prices for Claude Haiku 4.5, Opus 4.7 and 4.8, and the Claude 5, 5.1, 5.2, 5.5 and 5.6 models that Bedrock offers through Converse, including the higher price of Haiku 5.5 for prompts over 100,000 tokens.
+- The 10 percent that AWS adds when a call stays in one geography or region.
+- Inference profiles that start with `au.`, `ca.`, `in.` and `jp.` in `BEDROCK_MODEL_ID`.
+- When a call is refused, the client reads a short reason instead of only "Error executing tool". The reason holds no prompt text, keys or account numbers.
+- The result names a `temperature` that the model did not accept under `ignored_parameters`, and `bedrock_grounded_rag` returns the `stop_reason`.
+
+### Fixed
+- Opus 4.5 and 4.6 were counted at three times their price.
+- A temperature is only sent to models that accept one. Claude 4.7 and later refused every call before.
+- A model version without a price is refused instead of getting the price of an older version.
+
 ## [1.1.3] - 2026-12-27
 
 Documentation only, no code changes.

@@ -30,7 +30,7 @@
   "smoke_tool": "bedrock_get_budget_status",
   "live_env": [
     "BEDROCK_MODE=live",
-    "BEDROCK_MODEL_ID=global.anthropic.claude-sonnet-4-6",
+    "BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-5-6",
     "BEDROCK_MAX_SESSION_USD=5.00",
     "AWS_REGION",
     "AWS_ACCESS_KEY_ID",

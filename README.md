@@ -20,7 +20,7 @@ It starts with sample data: six made-up policy texts and canned answers. No AWS 
 
 ## What it does not do
 
-- It does not cover every Claude model. Prices are built in for the Claude 3 Haiku, 3.5, 3.7, Sonnet 4 and Opus 4 families. A model without a price, such as Haiku 4.5 or Claude 5, is refused. Opus 4.7 and 4.8 do not work either, because the server always sends a temperature and those models no longer accept one.
+- It does not call a model it has no price for. Prices are built in for Opus 4.1, all Claude 4.5 to 4.8 models, and Claude 5 to 5.6 except Mythos 5. A newer model is refused until its price is added.
 - It does not read your AWS bill. The cost is worked out from the tokens of each Claude call. Knowledge Base searches and Bedrock Guardrails are not counted, and the total starts again at zero when the server restarts.
 - It does not catch all personal data. It masks known patterns, not names or addresses.
 - It does not create anything in AWS. The model access, Knowledge Base and guardrail have to exist.
@@ -88,7 +88,7 @@ pip install "claude-bedrock-mcp-server[aws]"
       "env": {
         "BEDROCK_MODE": "live",
         "AWS_REGION": "us-east-1",
-        "BEDROCK_MODEL_ID": "global.anthropic.claude-sonnet-4-6",
+        "BEDROCK_MODEL_ID": "us.anthropic.claude-sonnet-5-6",
         "BEDROCK_KNOWLEDGE_BASE_ID": "YOUR10CHARID",
         "BEDROCK_MAX_SESSION_USD": "5.00"
       }
@@ -97,18 +97,21 @@ pip install "claude-bedrock-mcp-server[aws]"
 }
 ```
 
-Always set `BEDROCK_MODEL_ID`. The built-in default is Claude Sonnet 4, which AWS switched off on 14 October 2026. Replace `YOUR10CHARID` with your own ID or remove the line.
+The model ID above is also the default. It works from the US and Canada and keeps each call there. From another region, set `BEDROCK_MODEL_ID` to a profile that region offers, for example `global.anthropic.claude-sonnet-5-6`, which may process a prompt in any commercial AWS region. The [AWS model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-anthropic.html) list the IDs and regions, and the date before which AWS will not switch a model off. Claude Opus 5.6 and the Fable and Mythos models also need [data retention](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html) turned on in your AWS account.
+
+Replace `YOUR10CHARID` with your own ID or remove the line.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `BEDROCK_MODE` | `sandbox` | `sandbox` for sample data, `live` for AWS |
 | `AWS_REGION` | `us-east-1` | AWS region |
-| `BEDROCK_MODEL_ID` | Claude Sonnet 4 | Model or inference profile to call |
+| `BEDROCK_MODEL_ID` | `us.anthropic.claude-sonnet-5-6` | Model or inference profile to call |
 | `BEDROCK_KNOWLEDGE_BASE_ID` | none | Knowledge Base to search |
 | `BEDROCK_GUARDRAIL_ID` | none | Your own Bedrock guardrail, applied to prompts and answers |
 | `BEDROCK_GUARDRAIL_VERSION` | `DRAFT` | Version of that guardrail |
 | `BEDROCK_MAX_SESSION_USD` | `5.00` | Cost limit for the session |
-| `BEDROCK_MAX_TOKENS` | `1024` | Longest answer, in tokens |
+| `BEDROCK_MAX_TOKENS` | `4096` | Longest answer, in tokens. Claude 5 models think first, and that counts too |
+| `BEDROCK_TEMPERATURE` | `0.2` | Only sent to Claude 4.6 and older. Newer models do not accept it |
 | `BEDROCK_FAIL_CLOSED_ON_EVAL` | `false` | `true` returns an error instead of a cited answer that fails its score |
 
 The rest are in [`.env.example`](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/.env.example).
@@ -117,7 +120,7 @@ The rest are in [`.env.example`](https://github.com/Code-Ninety/claude-bedrock-m
 
 Before each call the server works out the highest price the call can have: the prompt, counted as four characters per token, plus the longest answer allowed. If that would pass `BEDROCK_MAX_SESSION_USD`, the call is refused and nothing is sent. Afterwards the real token numbers from Bedrock replace the estimate. Calls that run at the same time share one total.
 
-The prompt is an estimate, so a session can end slightly above the limit. Two prices differ from [what AWS charges](https://aws.amazon.com/bedrock/pricing/): Opus 4.5 and 4.6 are counted at the older, higher Opus 4 price, and the 10 percent that AWS adds for `us.` and `eu.` profiles of newer models is not included.
+The prompt is an estimate, and Claude 4.7 and later count about 30 percent more tokens for the same text, so a session can end slightly above the limit. The prices are the [on-demand prices of AWS](https://aws.amazon.com/bedrock/pricing/) from December 2026. They include the 10 percent that AWS adds when a call stays in one geography or region, as with `us.` and `eu.` profiles; `global.` profiles do not have it. In AWS GovCloud the addition is 20 percent, so the cost shown there is too low.
 
 ## What happens to a prompt
 
@@ -127,7 +130,7 @@ The prompt is an estimate, so a session can end slightly above the limit. Two pr
 4. The same patterns are masked in the answer.
 5. One line of JSON goes to standard error: time, tool, model, cost, result and a hash of the input, never the prompt itself.
 
-When a call is refused, the client may only show "Error executing tool". The reason is in that JSON line.
+When a call is refused, the client is told why in one sentence, for example that the cost limit is reached or that AWS refused access. The full error is in that JSON line.
 
 ## Test RAG answers in CI
 
