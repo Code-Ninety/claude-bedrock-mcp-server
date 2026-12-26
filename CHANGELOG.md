@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.1.3] - 2026-12-27
+
+Documentation only, no code changes.
+
+- Rewrote the README in plain words, with a list of what the server does not do and the Docker and conda commands.
+- The README and `.env.example` now name a model that Amazon Bedrock still offers. The built-in default, Claude Sonnet 4, was switched off on 14 October 2026, so set `BEDROCK_MODEL_ID` for live use.
+- New short description and keywords in `pyproject.toml` and `server.json`.
+- The release texts carry keywords and a line that says who maintains the project.
+
 ## [1.1.2] - 2026-12-24
 
 ### Documentation

@@ -1,68 +1,84 @@
 <!-- mcp-name: io.github.Code-Ninety/claude-bedrock-mcp-server -->
 
-# Claude on AWS Bedrock MCP Server
+# AWS Bedrock MCP server for Claude
 
 [![CI](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
-Open-source reference architecture and Model Context Protocol (MCP) server for governing **Anthropic Claude** models on **AWS Bedrock** (`converse`, `apply_guardrail`, and Knowledge Bases `retrieve`), paired with a deterministic citation-grounded RAG evaluation CLI (`bedrock-rag-eval`).
+This AWS Bedrock MCP server lets Claude Desktop, Claude Code and other MCP clients send prompts to Claude on Amazon Bedrock, search a Bedrock Knowledge Base, and stop when the session reaches a cost limit you set.
 
-## Architecture
+It is for developers who already use Claude through their own AWS account and want the same access from an MCP client.
 
-```mermaid
-flowchart LR
-    Client["MCP Host (Claude Desktop / IDE / Agent)"] --> Server["MCPServer (stdio)"]
-    Server --> Guard["GuardrailEnforcer (PII Redaction + Injection Block)"]
-    Guard --> Budget["BudgetLedger (Pre-flight Decimal USD Cap)"]
-    Budget --> Gateway["BedrockGateway (Retries + Bounded Pagination)"]
-    Gateway -->|BEDROCK_MODE=sandbox| Sandbox["Deterministic Finance/Compliance KB Sandbox"]
-    Gateway -->|BEDROCK_MODE=live| AWS["AWS Bedrock Runtime & Agent Runtime"]
-    Gateway --> Eval["FaithfulnessEvaluator (Citation & Overlap Gate)"]
-    Server --> Audit["AuditLogger (Bounded Deque + SHA-256 JSON)"]
+Try it in Claude Code with one command:
+
+```bash
+claude mcp add claude-bedrock -- docker run --rm -i codeninety/claude-bedrock-mcp-server
 ```
 
-## Capabilities
+It starts with sample data: six made-up policy texts and canned answers. No AWS account is needed and nothing is sent to AWS. For real answers you need an AWS account with access to a Claude model, see [Connect it to your AWS account](#connect-it-to-your-aws-account).
 
-- **Exact AWS Bedrock Contracts:** Typed protocols for `bedrock-runtime` (`converse`, `apply_guardrail`) and `bedrock-agent-runtime` (`retrieve`) with `botocore.config.Config` timeout/single-attempt settings, bounded `nextToken` pagination (`BEDROCK_MAX_PAGES`), cyclic cursor detection, and jittered exponential backoff on `ThrottlingException`, `ServiceUnavailableException`, and `ModelTimeoutException`.
-- **Atomic `Decimal` USD Session Budget Reservations:** Reserves worst-case call spend (including `system_prompt` tokens) under lock via `reserve_budget()` -> `reconcile_reservation()` / `release_reservation()` across Claude Opus 4, Sonnet 4, 3.7/3.5 Sonnet, and 3.5/3 Haiku (including `us.`, `eu.`, `apac.`, and `global.` inference profiles), preventing concurrent TOCTOU budget overshoots.
-- **Single-Pass Guardrails & Deterministic Redaction:** Masks AWS access keys (`AKIA...` / `ASIA...`), Bearer/JWT tokens, Luhn-validated credit card PANs, IBANs, SSNs, CNICs, emails, and phone numbers; blocks direct and indirect Knowledge Base prompt injections (`scan_untrusted_context()`); and passes `guardrailConfig` inline to `converse()` (raising `BedrockGuardrailError` on `guardrail_intervened`).
-- **Bounded Zero-PII Audit Log:** Stores SHA-256 parameter digests, `eval_failed` outcomes, and `Decimal` cost totals in a `collections.deque(maxlen=1000)` and emits structured JSON telemetry to `stderr` without logging raw prompts.
-- **Citation, Polarity & Numeric RAG Evaluation:** Verifies `[cite:CHUNK_ID]` references against retrieved chunks, catches hallucinated citations, negation-polarity flips (`negation_mismatch`), and unsupported numbers/percentages (`unsupported_number`), and exposes a CI exit-code gate via `bedrock-rag-eval`.
+## What it does not do
 
-## Exposed MCP Tools
+- It does not cover every Claude model. Prices are built in for the Claude 3 Haiku, 3.5, 3.7, Sonnet 4 and Opus 4 families. A model without a price, such as Haiku 4.5 or Claude 5, is refused. Opus 4.7 and 4.8 do not work either, because the server always sends a temperature and those models no longer accept one.
+- It does not read your AWS bill. The cost is worked out from the tokens of each Claude call. Knowledge Base searches and Bedrock Guardrails are not counted, and the total starts again at zero when the server restarts.
+- It does not catch all personal data. It masks known patterns, not names or addresses.
+- It does not create anything in AWS. The model access, Knowledge Base and guardrail have to exist.
 
-| Tool Name | Purpose | Key Controls |
-| --- | --- | --- |
-| `bedrock_retrieve_knowledge` | Paginated Knowledge Base retrieval | `BEDROCK_MAX_PAGES` cap, cyclic cursor check, chunk PII redaction |
-| `bedrock_converse_claude` | Governed Claude on Bedrock invocation | Prompt-injection block, pre-flight `Decimal` budget gate, output redaction |
-| `bedrock_grounded_rag` | Retrieve -> cite -> Claude -> score pipeline | Inline `[cite:CHUNK_ID]` prompting + automatic `EvalReport` |
-| `bedrock_evaluate_rag_response` | Standalone citation & faithfulness scorer | Flags hallucinated citations and unsupported claims |
-| `bedrock_get_budget_status` | Live FinOps & audit snapshot | Returns `Decimal` USD totals and bounded SHA-256 audit history |
+If you only need to search a Knowledge Base, AWS has [its own MCP server for that](https://github.com/awslabs/mcp/tree/main/src/bedrock-kb-retrieval-mcp-server). If your whole workflow runs inside AWS, use [Amazon Bedrock Agents](https://docs.aws.amazon.com/bedrock/latest/userguide/agents.html).
 
-## Quickstart (30-Second Zero-Credential Sandbox)
+## Tools
 
-Run the server and RAG evaluation suite locally with zero AWS credentials:
+| Tool | What it does |
+| --- | --- |
+| `bedrock_converse_claude` | Sends a prompt to Claude on Bedrock and returns the answer, the tokens and the cost |
+| `bedrock_retrieve_knowledge` | Returns matching passages from a Knowledge Base |
+| `bedrock_grounded_rag` | Searches the Knowledge Base, lets Claude answer with cited passages, and scores the answer |
+| `bedrock_evaluate_rag_response` | Scores an answer you already have against the passages it cites |
+| `bedrock_get_budget_status` | Shows what the session has spent, what is left and the latest calls |
+
+## Run the MCP server with Docker
+
+```bash
+docker run --rm -i codeninety/claude-bedrock-mcp-server
+```
+
+The server talks over standard input and output. Started by hand it prints nothing and waits for a client, so let your MCP client start it. For Claude Desktop, add this to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "claude-bedrock": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i", "codeninety/claude-bedrock-mcp-server"]
+    }
+  }
+}
+```
+
+## Install with pip or conda
 
 ```bash
 pip install claude-bedrock-mcp-server
-bedrock-rag-eval --dataset examples/golden_eval_set.jsonl
-claude-bedrock-mcp-server
 ```
 
-For live AWS Bedrock execution, install the `[aws]` extra and configure environment variables:
+```bash
+conda install -c conda-forge codeninety::claude-bedrock-mcp-server
+```
+
+Both install the command `claude-bedrock-mcp-server`. In the client settings above, use it as `command` and leave out `args`.
+
+## Connect it to your AWS account
+
+You need:
+
+- AWS credentials that boto3 can find, with permission for `bedrock:InvokeModel`, and for `bedrock:Retrieve` and `bedrock:ApplyGuardrail` if you use those parts
+- Access to a Claude model in your region
+- The ID of a Knowledge Base, only for the two Bedrock Knowledge Base MCP tools
 
 ```bash
 pip install "claude-bedrock-mcp-server[aws]"
-export BEDROCK_MODE=live
-export AWS_REGION=us-east-1
-export BEDROCK_KNOWLEDGE_BASE_ID=YOUR10CHARID
-export BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-20250514-v1:0
-export BEDROCK_MAX_SESSION_USD=5.00
-claude-bedrock-mcp-server
 ```
-
-### MCP Client Configuration (`claude_desktop_config.json`)
 
 ```json
 {
@@ -70,7 +86,10 @@ claude-bedrock-mcp-server
     "claude-bedrock": {
       "command": "claude-bedrock-mcp-server",
       "env": {
-        "BEDROCK_MODE": "sandbox",
+        "BEDROCK_MODE": "live",
+        "AWS_REGION": "us-east-1",
+        "BEDROCK_MODEL_ID": "global.anthropic.claude-sonnet-4-6",
+        "BEDROCK_KNOWLEDGE_BASE_ID": "YOUR10CHARID",
         "BEDROCK_MAX_SESSION_USD": "5.00"
       }
     }
@@ -78,43 +97,55 @@ claude-bedrock-mcp-server
 }
 ```
 
-## CI RAG Evaluation Gate (`bedrock-rag-eval`)
+Always set `BEDROCK_MODEL_ID`. The built-in default is Claude Sonnet 4, which AWS switched off on 14 October 2026. Replace `YOUR10CHARID` with your own ID or remove the line.
 
-Run the golden JSONL dataset in CI pipelines to fail builds (`exit 1`) on citation hallucinations or faithfulness regressions:
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `BEDROCK_MODE` | `sandbox` | `sandbox` for sample data, `live` for AWS |
+| `AWS_REGION` | `us-east-1` | AWS region |
+| `BEDROCK_MODEL_ID` | Claude Sonnet 4 | Model or inference profile to call |
+| `BEDROCK_KNOWLEDGE_BASE_ID` | none | Knowledge Base to search |
+| `BEDROCK_GUARDRAIL_ID` | none | Your own Bedrock guardrail, applied to prompts and answers |
+| `BEDROCK_GUARDRAIL_VERSION` | `DRAFT` | Version of that guardrail |
+| `BEDROCK_MAX_SESSION_USD` | `5.00` | Cost limit for the session |
+| `BEDROCK_MAX_TOKENS` | `1024` | Longest answer, in tokens |
+| `BEDROCK_FAIL_CLOSED_ON_EVAL` | `false` | `true` returns an error instead of a cited answer that fails its score |
+
+The rest are in [`.env.example`](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/.env.example).
+
+## Bedrock cost tracking and the session limit
+
+Before each call the server works out the highest price the call can have: the prompt, counted as four characters per token, plus the longest answer allowed. If that would pass `BEDROCK_MAX_SESSION_USD`, the call is refused and nothing is sent. Afterwards the real token numbers from Bedrock replace the estimate. Calls that run at the same time share one total.
+
+The prompt is an estimate, so a session can end slightly above the limit. Two prices differ from [what AWS charges](https://aws.amazon.com/bedrock/pricing/): Opus 4.5 and 4.6 are counted at the older, higher Opus 4 price, and the 10 percent that AWS adds for `us.` and `eu.` profiles of newer models is not included.
+
+## What happens to a prompt
+
+1. It is checked for common prompt injection phrases. A match stops the call. `bedrock_grounded_rag` checks the passages it found the same way before Claude sees them.
+2. AWS access keys, bearer tokens, card numbers, IBANs, US social security numbers, Pakistani identity card numbers, email addresses and phone numbers are masked.
+3. The cost limit is checked and the call goes to Bedrock, with your guardrail if you set one. Throttled calls are repeated up to three times.
+4. The same patterns are masked in the answer.
+5. One line of JSON goes to standard error: time, tool, model, cost, result and a hash of the input, never the prompt itself.
+
+When a call is refused, the client may only show "Error executing tool". The reason is in that JSON line.
+
+## Test RAG answers in CI
+
+The package includes `bedrock-rag-eval`. It flags an answer that cites a passage that does not exist, turns a "must not" into a "must", or uses a number its source does not have. If a result is not the one you expected, it ends with exit code 1. It compares words and numbers and does not call a model, so it can miss a wrong answer that reuses the right words.
 
 ```bash
-bedrock-rag-eval \
-  --dataset examples/golden_eval_set.jsonl \
-  --min-faithfulness 0.70 \
-  --min-coverage 0.80 \
-  --json
+git clone https://github.com/Code-Ninety/claude-bedrock-mcp-server.git
+cd claude-bedrock-mcp-server
+pip install .
+bedrock-rag-eval --dataset examples/golden_eval_set.jsonl
 ```
 
-Each JSONL row supports either precomputed evaluation (`answer` + `chunks`) or end-to-end RAG execution (`query`), with `expected_pass` (`true`/`false`) to keep both positive grounding cases and negative hallucination traps under regression control.
+Each line of the file holds either an `answer` with its `chunks`, or a `query` that is run first. `expected_pass` says whether the answer should pass, so you can keep bad answers in the file too. Limits are set with `--min-faithfulness` and `--min-coverage`; `--json` prints the full result.
 
-## AWS Bedrock Native Agents & Knowledge Bases vs. Governed MCP Middleware
+## Help and changes
 
-AWS provides managed [Amazon Bedrock Agents](https://docs.aws.amazon.com/bedrock/latest/userguide/agents.html) and [Bedrock Knowledge Bases](https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-bases.html) (`RetrieveAndGenerate`) out of the box. Choose the right layer for your architecture:
+[Issues](https://github.com/Code-Ninety/claude-bedrock-mcp-server/issues) | [Changelog](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/CHANGELOG.md) | [Contributing](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/CONTRIBUTING.md) | [Security](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/SECURITY.md) | [MIT license](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/LICENSE)
 
-| Dimension | Native AWS Bedrock Agents / `RetrieveAndGenerate` | Governed MCP Middleware (`claude-bedrock-mcp-server`) |
-| --- | --- | --- |
-| **Best fit** | AWS-native workflows orchestrated wholly inside Bedrock console/SDKs | IDE assistants, Claude Desktop, and multi-system MCP hosts needing portable tools |
-| **Cost governance** | Account-level AWS Budgets & CloudWatch alarms (reactive) | Synchronous pre-flight `Decimal` session USD cap failing closed before API calls |
-| **PII & secret masking** | Managed Bedrock Guardrails regex/PII filters | Deterministic local redaction (AWS keys, IBAN, CNIC, SSN) + optional AWS Guardrails |
-| **RAG verification** | Managed citations without built-in CI regression exit gates | Deterministic `FaithfulnessEvaluator` + `bedrock-rag-eval` CLI gate for pull requests |
-| **Local dev / CI** | Requires live AWS IAM credentials and provisioned KB/OpenSearch resources | Zero-credential deterministic sandbox mode for 30-second local and CI verification |
+If you want someone to set this up in your AWS account, this page explains how that works: [AI implementation partner](https://codeninety.com/services/ai-implementation-partner).
 
-If your workloads live entirely inside AWS Step Functions or Bedrock Agents and only need AWS-native IAM and Guardrails, use the managed AWS services directly. Use this middleware when MCP clients invoke Claude on Bedrock across developer workstations or regulated enterprise pipelines that require pre-flight `Decimal` budget caps, local secret redaction, and automated CI faithfulness gates.
-
-## Architecture Decisions & Security
-
-- [ADR-001: Protocol-Typed AWS Bedrock Gateway and Lazy boto3 Loading](docs/adr/ADR-001.md)
-- [ADR-002: Pre-Flight Decimal FinOps Budget Caps and Bounded Audit Logging](docs/adr/ADR-002.md)
-- [ADR-003: Deterministic Citation-Grounded RAG Faithfulness Gate](docs/adr/ADR-003.md)
-- [Security Policy](SECURITY.md) | [Contributing Guide](CONTRIBUTING.md) | [Changelog](CHANGELOG.md)
-
-## Running this in production
-
-Code Ninety builds Claude systems on Amazon Bedrock, and two of them are live in US insurance. We set yours up inside your own AWS account. Timeline, prices and engineers: [AI implementation partner](https://codeninety.com/services/ai-implementation-partner).
-
-Built by [Code Ninety](https://codeninety.com/services/anthropic-partner). Licensed under [MIT](LICENSE).
+Maintained by [Code Ninety, Claude consulting](https://codeninety.com/services/anthropic-partner)

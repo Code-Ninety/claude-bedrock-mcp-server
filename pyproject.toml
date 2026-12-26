@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "claude-bedrock-mcp-server"
-version = "1.1.2"
-description = "Governed Claude on AWS Bedrock MCP server with Decimal cost budgets, guardrails, and RAG faithfulness evaluation."
+version = "1.1.3"
+description = "AWS Bedrock MCP server for Claude with a cost cap and guardrails. Starts with sample data."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -14,15 +14,15 @@ authors = [
 ]
 keywords = [
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "aws-bedrock",
     "claude",
     "anthropic",
-    "rag",
-    "faithfulness",
+    "bedrock-knowledge-base",
+    "bedrock-cost-tracking",
+    "rag-evaluation",
     "guardrails",
-    "finops",
-    "pii-redaction",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
