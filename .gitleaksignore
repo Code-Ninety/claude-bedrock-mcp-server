@@ -1,0 +1,4 @@
+# Invented keys in the test that keys are masked. Everything else is still reported.
+45f4778d8bfc00772faa0ca1912584e2439584b4:tests/test_governance.py:jwt:172
+45f4778d8bfc00772faa0ca1912584e2439584b4:tests/test_governance.py:jwt:173
+7d6976594d96a317f6863bd297c7fe391d98f207:tests/test_governance.py:generic-api-key:63
