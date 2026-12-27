@@ -2,7 +2,8 @@
 
 # AWS Bedrock MCP server for Claude
 
-[![CI](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/ci.yml)
+[![Tests](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/ci.yml)
+[![Security](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/security.yml/badge.svg)](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions/workflows/security.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Code-Ninety/claude-bedrock-mcp-server/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
@@ -144,6 +145,13 @@ bedrock-rag-eval --dataset examples/golden_eval_set.jsonl
 ```
 
 Each line of the file holds either an `answer` with its `chunks`, or a `query` that is run first. `expected_pass` says whether the answer should pass, so you can keep bad answers in the file too. Limits are set with `--min-faithfulness` and `--min-coverage`; `--json` prints the full result.
+
+## How it is checked
+
+Machines check every change, and [anyone can read the runs](https://github.com/Code-Ninety/claude-bedrock-mcp-server/actions):
+
+- The tests, a linter and strict types, with Python 3.10 to 3.13, and the sample answers above.
+- CodeQL, a search for secrets in the whole history, and a check of the workflows themselves.
 
 ## Help and changes
 
