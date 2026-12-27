@@ -10,8 +10,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-kit-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   release-kit:
+    name: Release kit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

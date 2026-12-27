@@ -1,4 +1,4 @@
-"""Official MCP registry: say whether a version is listed, and wait for PyPI. No key needed."""
+"""Official MCP registry: say whether a version is listed, wait for PyPI and npm. No key."""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
+from npm_package import wait_for_npm
 from web import HttpError, KitError, flag, need, outputs, request, run_main, say
 
 REGISTRY = "https://registry.modelcontextprotocol.io"
@@ -48,6 +50,15 @@ def wait_for_pypi(
     return False
 
 
+def check_npm(server: str, package: str, version: str, **options: Any) -> None:
+    """The registry reads the field mcpName of the package on npm and compares it."""
+    page = wait_for_npm(package, version, **options)
+    if page is None:
+        raise KitError(f"npm does not show {package} {version} yet")
+    if page.get("mcpName") != server:
+        raise KitError(f"npm shows {package} {version} without the mcpName {server}")
+
+
 def main() -> None:
     if sys.argv[1:] != ["state"]:
         raise KitError("Usage: registry.py state")
@@ -65,6 +76,8 @@ def main() -> None:
                 package["identifier"], package["version"]
             ):
                 raise KitError(f"PyPI does not show {package['identifier']} {version} yet")
+            if package.get("registryType") == "npm":
+                check_npm(server["name"], package["identifier"], package["version"])
 
 
 if __name__ == "__main__":

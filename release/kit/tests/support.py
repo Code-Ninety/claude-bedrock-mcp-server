@@ -36,6 +36,7 @@ def raw_settings() -> dict[str, Any]:
         "licence": "MIT",
         "usage": "pip install example-server\nexample-server",
         "package": "example-server",
+        "npm_package": "example-server",
         "image": "example-server",
         "homepage": "https://codeninety.com/services/example",
         "maintainer": "Code Ninety, example & more",
@@ -47,14 +48,44 @@ def raw_settings() -> dict[str, Any]:
         "needs": ["An account"],
         "live_env": ["MODE=live", "EXAMPLE_KEY"],
         "image_extras": ["aws"],
-        "sites": dict.fromkeys(
-            ("pypi", "mcp_registry", "dockerhub", "anaconda", "zenodo", "codeberg"), True
-        ),
+        "sites": {
+            "npm": False,
+            **dict.fromkeys(
+                ("pypi", "mcp_registry", "dockerhub", "anaconda", "zenodo", "codeberg"), True
+            ),
+        },
     }
 
 
 def settings(**changes: Any) -> Settings:
     return parse_settings({**raw_settings(), **changes})
+
+
+def npm_settings(**changes: Any) -> Settings:
+    """The same project written in TypeScript: npm, MCP registry, Zenodo and Codeberg."""
+    on = ("npm", "mcp_registry", "zenodo", "codeberg")
+    sites = {site: site in on for site in raw_settings()["sites"]}
+    plain = {"package": "", "image": "", "sample_mode": "", "image_extras": [], "live_env": []}
+    return settings(**{**plain, "sites": sites, **changes})
+
+
+def package_json(**changes: Any) -> dict[str, Any]:
+    """A package.json that fits npm_settings()."""
+    raw = raw_settings()
+    return {
+        "name": "example-server",
+        "version": "1.2.3",
+        "description": raw["short_text"],
+        "homepage": raw["homepage"],
+        "license": "MIT",
+        "keywords": ["mcp", "mcp-server", "example-2.0", "sample-data", "python"],
+        "repository": {"type": "git", "url": "git+https://github.com/Code-Ninety/example.git"},
+        "mcpName": "io.github.Code-Ninety/example",
+        "files": ["dist"],
+        "main": "./dist/index.js",
+        "bin": {"example-server": "dist/cli.js"},
+        **changes,
+    }
 
 
 class SiteTest(unittest.TestCase):

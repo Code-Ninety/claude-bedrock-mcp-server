@@ -192,6 +192,16 @@ class Registry(SiteTest):
         self.assertFalse(registry.is_listed("io.github.X/y", "1.2.4", base))
         self.assertIn("/v0.1/servers/io.github.X%2Fy/versions/", self.calls[0][1])
 
+    def test_npm_must_name_the_server(self) -> None:
+        page = {"name": "p", "version": "1", "mcpName": "io.github.X/y"}
+        base = self.serve(lambda *_: (200, page))
+        registry.check_npm("io.github.X/y", "p", "1", base=base)
+        with self.assertRaisesRegex(web.KitError, "without the mcpName io.github.X/z"):
+            registry.check_npm("io.github.X/z", "p", "1", base=base)
+        gone = self.serve(lambda *_: (404, {}))
+        with self.assertRaisesRegex(web.KitError, "does not show p 1 yet"):
+            registry.check_npm("n", "p", "1", base=gone, rounds=2, sleep=lambda _: None)
+
     def test_waits_until_pypi_shows_the_name(self) -> None:
         answers: list[Answer] = [(404, {}), (200, {"info": {"description": "mcp-name: x"}})]
         base = self.serve(lambda *_: answers.pop(0))
@@ -298,13 +308,12 @@ class CodebergPush(SiteTest):
         self.push()
         self.assertEqual(git(self.target, "for-each-ref"), first)
 
-    def test_never_overwrites(self) -> None:
+    def test_a_rewritten_history_is_taken_over(self) -> None:
         self.push()
         git(self.source, "checkout", "-q", "--orphan", "other")
         git(self.source, "commit", "-q", "--allow-empty", "-m", "different")
         git(self.source, "update-ref", "refs/remotes/origin/main", "HEAD")
-        with self.assertRaisesRegex(web.KitError, "refused the push"):
-            self.push()
+        self.assertIn("forced update", self.push())
 
     def test_git_gets_the_key_from_the_helper(self) -> None:
         env = {**os.environ, "CODEBERG_ACCOUNT": "codeninety", "CODEBERG_TOKEN": KEY}

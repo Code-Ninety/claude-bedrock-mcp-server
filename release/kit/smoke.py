@@ -41,7 +41,12 @@ def _answer(lines: queue.Queue[str | None], wanted: int, deadline: float) -> Any
             return message["result"]
 
 
-def talk(command: list[str], tool: str, timeout: float = 120.0) -> str:
+def talk(
+    command: list[str],
+    tool: str,
+    timeout: float = 120.0,
+    arguments: dict[str, Any] | None = None,
+) -> str:
     """Initialise, list the tools, call one, and return a one-line result."""
     process = subprocess.Popen(
         command,
@@ -77,7 +82,7 @@ def talk(command: list[str], tool: str, timeout: float = 120.0) -> str:
         names = [entry["name"] for entry in _answer(lines, 2, deadline)["tools"]]
         if tool not in names:
             raise KitError(f"The server has no tool {tool}; it has {', '.join(names)}")
-        send("tools/call", {"name": tool, "arguments": {}}, 3)
+        send("tools/call", {"name": tool, "arguments": arguments or {}}, 3)
         result = _answer(lines, 3, deadline)
         if result.get("isError"):
             raise KitError(f"The tool {tool} reported an error: {result.get('content')}")

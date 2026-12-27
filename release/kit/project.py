@@ -12,8 +12,9 @@ from urllib.parse import urlsplit
 
 from web import KitError
 
-SITES = ("pypi", "mcp_registry", "dockerhub", "anaconda", "zenodo", "codeberg")
+SITES = ("pypi", "npm", "mcp_registry", "dockerhub", "anaconda", "zenodo", "codeberg")
 NEEDS_WHEEL = ("pypi", "dockerhub", "anaconda")
+NPM_REGISTRY = "https://registry.npmjs.org"
 HOME_PREFIX = "https://codeninety.com/"
 TEXT_FIELDS = (
     "name",
@@ -27,6 +28,7 @@ TEXT_FIELDS = (
     "about",
     "usage",
     "package",
+    "npm_package",
     "image",
     "sample_mode",
     "smoke_tool",
@@ -34,6 +36,7 @@ TEXT_FIELDS = (
 # These may be left out when every site that uses them is off.
 ONLY_FOR = {
     "package": NEEDS_WHEEL,
+    "npm_package": ("npm",),
     "image": ("dockerhub",),
     "sample_mode": NEEDS_WHEEL,
     "smoke_tool": ("dockerhub",),
@@ -42,6 +45,7 @@ LIST_FIELDS = ("keywords", "needs", "live_env", "image_extras")
 SHORT_TEXT_LIMIT = 100
 MAINTAINER_LIMIT = 60
 TOPIC_LIMIT = 35  # Codeberg
+NPM_NAME = re.compile(r"(?=.{1,214}$)(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*")
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "settings.json"
 
 
@@ -60,9 +64,11 @@ class Settings:
     about: str
     usage: str
     package: str
+    npm_package: str
     image: str
     sample_mode: str
     smoke_tool: str
+    smoke_arguments: dict[str, Any]
     keywords: tuple[str, ...]
     needs: tuple[str, ...]
     live_env: tuple[str, ...]
@@ -142,8 +148,10 @@ def parse_settings(raw: Any) -> Settings:
     if not isinstance(raw, dict):
         raise KitError("release/settings.json must hold one JSON object")
     problems: list[str] = []
-    known = {*TEXT_FIELDS, *LIST_FIELDS, "sites"}
+    known = {*TEXT_FIELDS, *LIST_FIELDS, "smoke_arguments", "sites"}
     problems += [f"unknown field: {key}" for key in sorted(set(raw) - known)]
+    if not isinstance(raw.get("smoke_arguments", {}), dict):
+        problems.append("smoke_arguments must be an object: what smoke_tool is called with")
     sites = raw.get("sites")
     for key in TEXT_FIELDS:
         value = raw.get(key)
@@ -174,10 +182,13 @@ def parse_settings(raw: Any) -> Settings:
         value = raw.get(key)
         if value and not re.fullmatch(r"[a-z0-9]+(?:[._-][a-z0-9]+)*", str(value)):
             problems.append(f"{key} may only hold small letters, digits and single . _ -")
+    npm_name = raw.get("npm_package")
+    if npm_name and not NPM_NAME.fullmatch(str(npm_name)):
+        problems.append("npm_package must look like name or @scope/name, in small letters")
     texts = [str(raw.get(k, "")) for k in TEXT_FIELDS if k != "homepage"]
     for key in LIST_FIELDS:
         texts += [str(v) for v in raw.get(key) or []]
-    if any("codeninety.com" in text for text in texts):
+    if any(re.search(r"codeninety\.com", text) for text in texts):
         problems.append("only the homepage field may name codeninety.com")
     if (
         not isinstance(sites, dict)
@@ -189,7 +200,8 @@ def parse_settings(raw: Any) -> Settings:
         raise KitError("release/settings.json is not complete: " + "; ".join(problems))
     values: dict[str, Any] = {key: (raw.get(key) or "").strip() for key in TEXT_FIELDS}
     values.update({key: tuple(raw[key]) for key in LIST_FIELDS})
-    return Settings(**values, sites=dict(raw["sites"]))
+    arguments = dict(raw.get("smoke_arguments", {}))
+    return Settings(**values, smoke_arguments=arguments, sites=dict(raw["sites"]))
 
 
 def load_settings(path: Path = SETTINGS_FILE) -> Settings:
@@ -225,7 +237,7 @@ def load_manifest(source: Path) -> Manifest | None:
 
 
 def check_release(settings: Settings, source: Path, version: str) -> list[str]:
-    """Compare settings, pyproject.toml, server.json and the tag; return every difference."""
+    """Compare settings, package files, server.json and the tag; return every difference."""
     problems: list[str] = []
     manifest = load_manifest(source)
     if manifest:
@@ -240,6 +252,8 @@ def check_release(settings: Settings, source: Path, version: str) -> list[str]:
         problems += [f"pyproject.toml has no optional group {extra!r}" for extra in missing]
     elif any(settings.sites[site] for site in NEEDS_WHEEL):
         problems.append("pyproject.toml is missing")
+    if settings.sites["npm"]:
+        problems += npm_problems(settings, source, version)
     server_file = source / "server.json"
     if server_file.is_file():
         server = json.loads(server_file.read_text(encoding="utf-8"))
@@ -248,8 +262,112 @@ def check_release(settings: Settings, source: Path, version: str) -> list[str]:
         numbers = {server.get("version"), *(p.get("version") for p in server.get("packages", []))}
         if numbers != {version}:
             problems.append(f"server.json has the version {sorted(map(str, numbers))}")
+        if settings.sites["mcp_registry"]:
+            problems += _npm_server_problems(settings, source, server)
     elif settings.sites["mcp_registry"]:
         problems.append("server.json is missing")
+    return problems
+
+
+def load_package_json(source: Path) -> dict[str, Any] | None:
+    """Read package.json, or None when the project has none."""
+    path = source / "package.json"
+    return dict(json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else None
+
+
+def npm_problems(settings: Settings, source: Path, version: str) -> list[str]:
+    """Compare package.json with the settings. The npm page shows exactly what stands there."""
+    manifest = load_package_json(source)
+    if manifest is None:
+        return ["package.json is missing"]
+    problems = []
+    wanted = {
+        "name": settings.npm_package,
+        "version": version,
+        "homepage": settings.homepage,
+        "license": settings.licence,
+        "description": settings.short_text,
+    }
+    for key, value in wanted.items():
+        if manifest.get(key) != value:
+            problems.append(f"package.json has the {key} {manifest.get(key)!r}, not {value!r}")
+    held = {topic(str(word)) for word in manifest.get("keywords") or []}
+    absent = [word for word in settings.keywords if topic(word) not in held]
+    if absent:
+        problems.append(f"package.json lacks the keywords {', '.join(absent)}")
+    repository = manifest.get("repository")
+    address = repository.get("url") if isinstance(repository, dict) else repository
+    plain = str(address).removeprefix("git+").removesuffix(".git")
+    if plain != settings.github:  # npm compares it letter by letter before it accepts a release
+        problems.append(f"package.json has the repository {address!r}, not {settings.github}")
+    if manifest.get("private"):
+        problems.append("package.json is marked private")
+    if not manifest.get("files"):
+        problems.append("package.json has no list 'files', so everything would be published")
+    fixed = {"access": "public", "provenance": True, "registry": NPM_REGISTRY}
+    for key, value in (manifest.get("publishConfig") or {}).items():
+        if (
+            key not in fixed
+            or (str(value).rstrip("/") if key == "registry" else value) != fixed[key]
+        ):
+            problems.append(f"package.json changes how it is published: {key}")
+    for script in ("preinstall", "install", "postinstall"):
+        if script in (manifest.get("scripts") or {}):
+            problems.append(f"package.json runs a script on the user's machine: {script}")
+    for name, spec in (manifest.get("dependencies") or {}).items():
+        if re.search(r"[:/]", str(spec)) and not str(spec).startswith("npm:"):
+            problems.append(f"the dependency {name} does not come from npm: {spec}")
+    lock = source / "package-lock.json"
+    if not lock.is_file():
+        problems.append("package-lock.json is missing")
+    elif json.loads(lock.read_text(encoding="utf-8")).get("version") != version:
+        problems.append("package-lock.json has another version")
+    return problems
+
+
+def npx_command(manifest: dict[str, Any]) -> str | None:
+    """The command `npx package` starts: the only one, or the one named like the package."""
+    name = str(manifest.get("name", "")).split("/")[-1]
+    commands = manifest.get("bin")
+    if isinstance(commands, str):
+        return name
+    names = list(commands or {})
+    return names[0] if len(names) == 1 else name if name in names else None
+
+
+def server_arguments(source: Path, package: str) -> list[str]:
+    """The words behind the command that start the server, from server.json: `npx package mcp`."""
+    server = json.loads((source / "server.json").read_text(encoding="utf-8"))
+    for listed in server.get("packages", []):
+        if listed.get("registryType") == "npm" and listed.get("identifier") == package:
+            given = listed.get("packageArguments", [])
+            return [str(a["value"]) for a in given if a.get("type") == "positional"]
+    return []
+
+
+def _npm_server_problems(settings: Settings, source: Path, server: dict[str, Any]) -> list[str]:
+    """The MCP registry lists an npm package only when package.json names the server."""
+    listed = [p for p in server.get("packages", []) if p.get("registryType") == "npm"]
+    if not settings.sites["npm"]:
+        return ["server.json lists an npm package, but the site npm is off"] if listed else []
+    if not listed:
+        only = not settings.sites["pypi"]
+        return ["server.json lists no npm package"] if only else []
+    problems = []
+    for package in listed:
+        if package.get("identifier") != settings.npm_package:
+            problems.append(f"server.json lists the npm package {package.get('identifier')!r}")
+        if package.get("registryBaseUrl", NPM_REGISTRY).rstrip("/") != NPM_REGISTRY:
+            problems.append("server.json names another npm registry")
+    manifest = load_package_json(source) or {}
+    if manifest.get("mcpName") != server.get("name"):
+        problems.append(
+            f"package.json has the mcpName {manifest.get('mcpName')!r}, not {server.get('name')!r}"
+        )
+    if npx_command(manifest) is None:
+        problems.append("package.json has no command that npx can start (field 'bin')")
+    if not settings.smoke_tool:
+        problems.append("smoke_tool is missing: the npm server is tried before it is published")
     return problems
 
 

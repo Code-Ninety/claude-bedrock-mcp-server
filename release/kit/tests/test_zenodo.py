@@ -124,6 +124,11 @@ class ZenodoTest(SiteTest):
             "https://github.com/Code-Ninety/example/releases/tag/v1.0.0",
         )
 
+    def test_two_licences(self) -> None:
+        data = zenodo.make_metadata(settings(licence="MIT AND EUPL-1.2"), "1.0.0", "2026-12-27")
+        self.assertEqual(data["license"], "mit")
+        self.assertEqual(data["notes"], "Licences: MIT AND EUPL-1.2")
+
     def test_first_record_is_published_only_when_asked(self) -> None:
         self.assertIn("not public", self.run_release("1.0.0"))
         self.assertIn("Would publish version", self.run_release("1.0.0", dry=True, first=True))

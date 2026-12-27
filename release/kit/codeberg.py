@@ -111,9 +111,9 @@ class Codeberg:
 
 
 def push(source: Path, target: str, branch: str, token: str, account: str, *, dry: bool) -> str:
-    """Push without force. Git asks the helper for the key; it is in no argument or file."""
+    """Make the copy equal to GitHub. Git asks the helper for the key; it is in no argument."""
     command = ["git", "-C", str(source), "-c", "credential.helper="]
-    command += ["-c", f"credential.helper={HELPER}", "push", "--porcelain"]
+    command += ["-c", f"credential.helper={HELPER}", "push", "--porcelain", "--force"]
     command += ["--dry-run"] if dry else []
     command += [
         target,
@@ -129,10 +129,7 @@ def push(source: Path, target: str, branch: str, token: str, account: str, *, dr
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=600)
     text = scrub(done.stdout + done.stderr, token)
     if done.returncode != 0:
-        raise KitError(
-            "Codeberg refused the push. Nothing is overwritten by force, so a branch or tag "
-            f"that differs there has to be looked at by a person.\n{text}"
-        )
+        raise KitError(f"Codeberg refused the push.\n{text}")
     return text
 
 

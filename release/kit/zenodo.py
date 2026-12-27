@@ -119,7 +119,9 @@ def make_metadata(settings: Settings, version: str, day: str) -> Record:
         "creators": [{"name": settings.organisation}],
         "publication_date": day,
         "access_right": "open",
-        "license": settings.licence.lower(),
+        # Zenodo takes one licence: the one of the code. The others stand in the notes.
+        "license": settings.licence.split(" AND ")[0].lower(),
+        **({"notes": f"Licences: {settings.licence}"} if " AND " in settings.licence else {}),
         "version": version,
         "related_identifiers": [
             {

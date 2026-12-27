@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from typing import Any, ClassVar
 
-from support import KIT, SiteTest, raw_settings, settings
+from support import KIT, SiteTest, npm_settings, package_json, raw_settings, settings
 
 import plan
 import project
@@ -78,7 +78,7 @@ class SettingsRules(unittest.TestCase):
         self.assertIn("only the homepage", self.problem(maintainer="codeninety.com"))
 
     def test_fields_of_sites_that_are_off_may_be_left_out(self) -> None:
-        off = dict.fromkeys(("pypi", "mcp_registry", "dockerhub", "anaconda"), False)
+        off = dict.fromkeys(("pypi", "npm", "mcp_registry", "dockerhub", "anaconda"), False)
         raw = {**raw_settings(), "sites": {**off, "zenodo": True, "codeberg": True}}
         for key in ("package", "image", "sample_mode", "smoke_tool"):
             self.assertIn(f"{key} is missing", self.problem(**{key: ""}))
@@ -91,6 +91,18 @@ class SettingsRules(unittest.TestCase):
         for key in ("homepage", "maintainer", "about", "usage", "licence"):
             with self.assertRaises(KitError):
                 project.parse_settings({**raw, key: ""})
+
+    def test_smoke_arguments_may_be_left_out(self) -> None:
+        self.assertEqual(settings().smoke_arguments, {})
+        self.assertEqual(settings(smoke_arguments={"rule": "x"}).smoke_arguments, {"rule": "x"})
+        self.assertIn("smoke_arguments must be an object", self.problem(smoke_arguments="x"))
+
+    def test_npm_name(self) -> None:
+        sites = {**dict.fromkeys(project.SITES, False), "npm": True}
+        self.assertIn("npm_package is missing", self.problem(npm_package="", sites=sites))
+        for wrong in ("Example", "@codeninety", "a b", "../x", "x" * 215):
+            self.assertIn("npm_package must look", self.problem(npm_package=wrong))
+        self.assertEqual(settings(npm_package="@codeninety/x").npm_package, "@codeninety/x")
 
     def test_empty_example_is_refused(self) -> None:
         with self.assertRaises(KitError):
@@ -141,6 +153,95 @@ class ReleaseRules(SiteTest):
         self.assertEqual(project.check_release(settings(sites=only), self.folder, "1.2.3"), [])
 
 
+class NpmRules(SiteTest):
+    """A project in TypeScript: package.json, its lock file and server.json."""
+
+    def problems(self, listed: dict[str, Any] | None = None, **changes: Any) -> str:
+        manifest = {k: v for k, v in package_json(**changes).items() if v is not None}
+        (self.folder / "package.json").write_text(json.dumps(manifest))
+        (self.folder / "package-lock.json").write_text(json.dumps({"version": "1.2.3"}))
+        entry = {"registryType": "npm", "identifier": "example-server", "version": "1.2.3"}
+        server = {
+            "name": "io.github.Code-Ninety/example",
+            "websiteUrl": settings().homepage,
+            "version": "1.2.3",
+            "packages": [{**entry, **(listed or {})}],
+        }
+        (self.folder / "server.json").write_text(json.dumps(server))
+        return "; ".join(project.check_release(npm_settings(), self.folder, "1.2.3"))
+
+    def test_matching_files_pass(self) -> None:
+        self.assertEqual(self.problems(), "")
+        self.assertEqual(self.problems(repository="https://github.com/Code-Ninety/example"), "")
+        good = {"access": "public", "provenance": True, "registry": "https://registry.npmjs.org/"}
+        self.assertEqual(self.problems(publishConfig=good), "")
+        self.assertEqual(self.problems(dependencies={"a": "^1.0.0", "b": "npm:c@1.0.0"}), "")
+
+    def test_every_difference_is_named(self) -> None:
+        for key, value in (
+            ("name", "other"),
+            ("version", "1.2.4"),
+            ("homepage", "https://codeninety.com/other"),
+            ("homepage", None),
+            ("license", "ISC"),
+            ("description", "Something else"),
+        ):
+            changes: dict[str, Any] = {key: value}
+            self.assertIn(f"package.json has the {key}", self.problems(**changes))
+        self.assertIn(
+            "lacks the keywords Python", self.problems(keywords=package_json()["keywords"][:4])
+        )
+        for wrong in ("https://github.com/code-ninety/example", None, {"type": "git"}):
+            self.assertIn("has the repository", self.problems(repository=wrong))
+        self.assertIn("marked private", self.problems(private=True))
+        self.assertIn("no list 'files'", self.problems(files=None))
+        self.assertIn("user's machine: postinstall", self.problems(scripts={"postinstall": "x"}))
+        for spec in ("file:../x", "git+ssh://x/y.git", "someone/x", "https://x.org/x.tgz"):
+            self.assertIn("does not come from npm", self.problems(dependencies={"x": spec}))
+        for config in ({"registry": "https://x.org"}, {"tag": "next"}, {"provenance": False}):
+            self.assertIn("changes how it is published", self.problems(publishConfig=config))
+
+    def test_lock_file_must_be_there_and_fit(self) -> None:
+        self.problems()
+        lock = self.folder / "package-lock.json"
+        lock.write_text(json.dumps({"version": "1.0.0"}))
+        self.assertIn(
+            "package-lock.json has another version",
+            project.check_release(npm_settings(), self.folder, "1.2.3"),
+        )
+        lock.unlink()
+        self.assertIn(
+            "package-lock.json is missing",
+            project.check_release(npm_settings(), self.folder, "1.2.3"),
+        )
+
+    def test_mcp_registry_finds_the_server(self) -> None:
+        self.assertIn("has the mcpName None", self.problems(mcpName=None))
+        self.assertIn("lists the npm package 'x'", self.problems({"identifier": "x"}))
+        self.assertIn("another npm registry", self.problems({"registryBaseUrl": "https://x.org"}))
+        self.assertIn("lists no npm package", self.problems({"registryType": "pypi"}))
+        self.assertIn("no command that npx", self.problems(bin=None))
+        self.assertIn("no command that npx", self.problems(bin={"a": "x", "b": "y"}))
+        found = project.check_release(npm_settings(smoke_tool=""), self.folder, "1.2.3")
+        self.assertTrue([line for line in found if "smoke_tool is missing" in line])
+
+    def test_npm_package_without_the_site_npm(self) -> None:
+        self.problems()
+        sites = {**npm_settings().sites, "npm": False}
+        found = project.check_release(npm_settings(sites=sites), self.folder, "1.2.3")
+        self.assertEqual(found, ["server.json lists an npm package, but the site npm is off"])
+
+    def test_library_without_a_server(self) -> None:
+        self.problems(mcpName=None, bin=None)
+        (self.folder / "server.json").unlink()
+        sites = {**npm_settings().sites, "mcp_registry": False}
+        plain = npm_settings(sites=sites, smoke_tool="")
+        self.assertEqual(project.check_release(plain, self.folder, "1.2.3"), [])
+        (self.folder / "package.json").unlink()
+        found = project.check_release(plain, self.folder, "1.2.3")
+        self.assertEqual(found, ["package.json is missing"])
+
+
 class Plan(unittest.TestCase):
     manual: ClassVar[dict[str, str]] = {
         "EVENT_NAME": "workflow_dispatch",
@@ -180,6 +281,15 @@ class Plan(unittest.TestCase):
     def test_test_versions_stay_off_the_four_sites(self) -> None:
         got = plan.plan(settings(), {"EVENT_NAME": "release", "TAG": "v1.2.3rc1"})
         self.assertEqual([s for s in project.SITES if got[s]], ["pypi", "mcp_registry"])
+        got = plan.plan(npm_settings(), {"EVENT_NAME": "release", "TAG": "v1.2.3rc1"})
+        self.assertEqual([s for s in project.SITES if got[s]], [])
+
+    def test_npm_project_needs_no_wheel(self) -> None:
+        got = plan.plan(npm_settings(), {"EVENT_NAME": "release", "TAG": "v1.2.3"})
+        on = [s for s in project.SITES if got[s]]
+        self.assertEqual(on, ["npm", "mcp_registry", "zenodo", "codeberg"])
+        self.assertIs(got["wheel"], False)
+        self.assertEqual(got["npm_package"], "example-server")
 
 
 class Texts(unittest.TestCase):
@@ -213,7 +323,8 @@ class ThisProject(unittest.TestCase):
         own = project.load_settings()
         root = KIT.parent.parent
         manifest = project.load_manifest(root)
-        version = manifest.version if manifest else "0.0.0"
+        package = project.load_package_json(root) or {}
+        version = manifest.version if manifest else package.get("version", "0.0.0")
         self.assertEqual(project.check_release(own, root, version), [])
 
 
@@ -227,7 +338,11 @@ class Workflows(unittest.TestCase):
     def test_actions_are_fixed_to_a_commit(self) -> None:
         for name, text in self.files.items():
             for line in re.findall(r"uses:.*", text):
-                self.assertRegex(line, r"^uses: [\w./-]+@[0-9a-f]{40} # v[\d.]+$", name)
+                self.assertRegex(
+                    line,
+                    r"^uses: [\w./-]+@[0-9a-f]{40} # v[\d.]+$",
+                    name,
+                )
 
     def test_no_key_in_a_workflow_that_runs_on_pull_requests(self) -> None:
         for name, text in self.files.items():
@@ -241,9 +356,41 @@ class Workflows(unittest.TestCase):
         keys = re.findall(r"secrets\.(\w+)", text)
         docker = ["DOCKERHUB_TOKEN", "DOCKERHUB_TOKEN"]
         self.assertEqual(
-            sorted(keys), ["ANACONDA_TOKEN", "CODEBERG_TOKEN", *docker, "ZENODO_TOKEN"]
+            sorted(keys),
+            ["ANACONDA_TOKEN", "CODEBERG_TOKEN", *docker, "PYPI_TOKEN", "ZENODO_TOKEN"],
         )
         self.assertNotRegex(text, r"secrets: inherit|toJSON\(secrets")
+
+    def job(self, name: str) -> str:
+        found = re.search(rf"^  {name}:\n(?:    .*\n|\n|  #.*\n)+", self.files["publish.yml"], re.M)
+        assert found
+        return found.group(0)
+
+    def test_npm_is_published_without_a_key_and_with_provenance(self) -> None:
+        job = self.job("npm")
+        self.assertNotIn("secrets.", job)
+        self.assertNotIn("NODE_AUTH_TOKEN", job)
+        self.assertIn("id-token: write", job)
+        self.assertIn("      name: npm\n", job)
+        self.assertIn("--provenance --ignore-scripts", job)
+        self.assertNotRegex(job, r"npm (ci|install|run)|path: source")
+        self.assertNotIn("id-token", self.job("prepare"))
+
+    def test_other_sites_wait_for_the_packages(self) -> None:
+        for name in ("mcp-registry", "dockerhub", "anaconda", "zenodo", "codeberg"):
+            job = self.job(name)
+            self.assertIn("needs: [prepare, pypi, npm]", job)
+            for package in ("pypi", "npm"):
+                self.assertIn(
+                    f"(needs.{package}.result == 'success' || needs.{package}.result == 'skipped')",
+                    job,
+                )
+
+    def test_manual_run_knows_every_site(self) -> None:
+        text = self.files["publish.yml"]
+        for site in project.SITES:
+            self.assertIn(f"          SITE_{site.upper()}: ${{{{ inputs.{site} }}}}\n", text)
+            self.assertIn(f"      {site}: ${{{{ steps.plan.outputs.{site} }}}}\n", text)
 
 
 if __name__ == "__main__":

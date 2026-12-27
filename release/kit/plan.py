@@ -16,7 +16,7 @@ from project import NEEDS_WHEEL, SITES, Settings, check_release, load_settings
 from web import KitError, outputs, run_main, say
 
 TAG = re.compile(r"v(\d+\.\d+\.\d+)((?:a|b|rc)\d+)?")
-FINAL_ONLY = ("dockerhub", "anaconda", "zenodo", "codeberg")
+FINAL_ONLY = ("npm", "dockerhub", "anaconda", "zenodo", "codeberg")
 
 
 def plan(settings: Settings, env: Mapping[str, str]) -> dict[str, str | bool]:
@@ -32,6 +32,7 @@ def plan(settings: Settings, env: Mapping[str, str]) -> dict[str, str | bool]:
         raise KitError("A real run by hand must start from the default branch")
     result: dict[str, str | bool] = {
         "package": settings.package,
+        "npm_package": settings.npm_package,
         "tag": tag,
         "version": tag[1:],
         "dry_run": dry_run,
@@ -39,6 +40,8 @@ def plan(settings: Settings, env: Mapping[str, str]) -> dict[str, str | bool]:
     for site in SITES:
         chosen = not manual or env.get(f"SITE_{site.upper()}") == "true"
         result[site] = settings.sites[site] and chosen and (final or site not in FINAL_ONLY)
+    if settings.sites["npm"] and not final:
+        result["mcp_registry"] = False  # it would list an npm version that does not exist
     result["wheel"] = any(result[site] for site in NEEDS_WHEEL)
     return result
 
